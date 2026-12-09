@@ -1,0 +1,308 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import confetti from "canvas-confetti";
+import { justFocusDb } from "@/db/indexedDb";
+import { useSettingsStore } from "@/store/useSettingsStore";
+import { useAppStore } from "@/store/useAppStore";
+import {
+  LATER_BAR_DROP_ID,
+  TASKS_STORAGE_KEY,
+  TASK_MAX_LENGTH,
+  getActiveFocusTask,
+  getEffectiveTaskDurationSec,
+  getRemainingTaskCount,
+  getTaskEtaSummary,
+  getTaskSubtasks,
+  getTopLevelTasks,
+  useTasksStore,
+} from "../useTasksStore";
+
+vi.mock("canvas-confetti", () => ({
+  default: vi.fn(),
+}));
+
+const confettiMock = vi.mocked(confetti);
+
+function resetAllStores() {
+  window.localStorage.clear();
+  useTasksStore.setState({
+    tasks: [],
+    laterOpen: false,
+    collapsedParents: {},
+    deletedUlids: [],
+    syncState: "idle",
+    lastSyncedAt: null,
+    syncError: null,
+  });
+  useSettingsStore.getState().resetSettings();
+  useAppStore.setState({
+    dashboardMode: "focus",
+    activeDrawer: null,
+    settingsOpen: false,
+    settingsTab: "themes",
+  });
+  confettiMock.mockClear();
+}
+
+describe("useTasksStore — ULID CRUD, Subtasks, ETAs, Later & Drag Reorder", () => {
+  beforeEach(async () => {
+    resetAllStores();
+    await justFocusDb.clearStats();
+  });
+
+  it("creates ULID-keyed tasks with random emoji, enforces 40-char title limit, and cascades subtask deletes", () => {
+    const store = useTasksStore.getState();
+
+    const longName = "A".repeat(60);
+    const parent = store.addTask({ name: longName, durationSec: 1800 });
+
+    expect(parent.ulid).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
+    expect(parent.name).toHaveLength(TASK_MAX_LENGTH);
+    expect(parent.emoji.length).toBeGreaterThan(0);
+    expect(parent.durationSec).toBe(1800);
+    expect(parent.later).toBe(false);
+    expect(parent.parentUlid).toBeNull();
+
+    const sub1 = store.addSubtask(parent.ulid, { name: "Step 1", durationSec: 600 });
+    const sub2 = store.addSubtask(parent.ulid, { name: "Step 2", durationSec: 300 });
+    expect(sub1?.parentUlid).toBe(parent.ulid);
+    expect(sub2?.parentUlid).toBe(parent.ulid);
+    expect(useTasksStore.getState().tasks).toHaveLength(3);
+
+    // Deleting parent cascades to all subtasks
+    useTasksStore.getState().deleteTask(parent.ulid);
+    expect(useTasksStore.getState().tasks).toHaveLength(0);
+  });
+
+  it("duplicates a parent task together with all of its subtasks", () => {
+    const parent = useTasksStore.getState().addTask({
+      name: "Ship v2.6",
+      emoji: "🚀",
+      tagColor: "#9D3BFF",
+      durationSec: 1800,
+    });
+    useTasksStore.getState().addSubtask(parent.ulid, {
+      name: "Write tests",
+      durationSec: 900,
+    });
+    useTasksStore.getState().addSubtask(parent.ulid, {
+      name: "Polish UI",
+      durationSec: 600,
+    });
+    useTasksStore.getState().toggleComplete(parent.ulid, true);
+
+    const clone = useTasksStore.getState().duplicateTask(parent.ulid);
+    expect(clone).not.toBeNull();
+    expect(clone!.ulid).not.toBe(parent.ulid);
+    expect(clone!.name).toBe("Ship v2.6");
+    expect(clone!.tagColor).toBe("#9D3BFF");
+    expect(clone!.completed).toBe(false);
+
+    const allTasks = useTasksStore.getState().tasks;
+    const clonedSubs = getTaskSubtasks(allTasks, clone!.ulid);
+    expect(clonedSubs).toHaveLength(2);
+    expect(clonedSubs.map((s) => s.name)).toEqual(["Write tests", "Polish UI"]);
+    expect(clonedSubs.every((s) => !s.completed)).toBe(true);
+    expect(clonedSubs.every((s) => s.parentUlid === clone!.ulid)).toBe(true);
+  });
+
+  it("supports Tab indentToSubtask, Shift+Tab promoteSubtask, and Enter on empty subtask promotion", () => {
+    const first = useTasksStore.getState().addTask({ name: "Design API" });
+    const second = useTasksStore.getState().addTask({ name: "Draft schema" });
+
+    // First task cannot be indented
+    expect(useTasksStore.getState().indentToSubtask(first.ulid)).toBe(false);
+
+    // Tab nests second task under first
+    expect(useTasksStore.getState().indentToSubtask(second.ulid)).toBe(true);
+    let tasks = useTasksStore.getState().tasks;
+    expect(tasks.find((t) => t.ulid === second.ulid)?.parentUlid).toBe(first.ulid);
+
+    // Enter on non-empty subtask inserts another sibling subtask below it
+    const emptySub = useTasksStore.getState().addTaskAfter(second.ulid);
+    expect(emptySub.parentUlid).toBe(first.ulid);
+    expect(emptySub.name).toBe("");
+
+    // Enter on empty subtask promotes it to a regular top-level task
+    const promoted = useTasksStore.getState().addTaskAfter(emptySub.ulid);
+    expect(promoted.ulid).toBe(emptySub.ulid);
+    tasks = useTasksStore.getState().tasks;
+    expect(tasks.find((t) => t.ulid === emptySub.ulid)?.parentUlid).toBeNull();
+
+    // Shift+Tab promotes `second` back to a top-level task immediately after `first`
+    expect(useTasksStore.getState().promoteSubtask(second.ulid)).toBe(true);
+    tasks = useTasksStore.getState().tasks;
+    const topNames = getTopLevelTasks(tasks, false).map((t) => t.name);
+    expect(topNames).toEqual(["Design API", "Draft schema", ""]);
+  });
+
+  it("rolls up subtask ETAs on parent tasks and computes breaks, finish clock, and completion percent", () => {
+    const p1 = useTasksStore.getState().addTask({
+      name: "Parent with subs",
+      durationSec: 3600, // Should be overridden by subtasks sum (600 + 1200 = 1800)
+    });
+    const s1 = useTasksStore.getState().addSubtask(p1.ulid, {
+      name: "Sub 1",
+      durationSec: 600,
+    })!;
+    useTasksStore.getState().addSubtask(p1.ulid, {
+      name: "Sub 2",
+      durationSec: 1200,
+    });
+    useTasksStore.getState().addTask({
+      name: "Standalone task",
+      durationSec: 900,
+    });
+
+    const nowMs = 1_700_000_000_000;
+    const tasks = useTasksStore.getState().tasks;
+
+    expect(getEffectiveTaskDurationSec(p1, tasks)).toBe(1800);
+
+    // 3 uncompleted leaves: 600 + 1200 + 900 = 2700s work, plus 2 breaks of 300s = 600s -> 3300s remaining
+    const summaryWithBreaks = getTaskEtaSummary(tasks, true, 300, nowMs);
+    expect(summaryWithBreaks.totalSeconds).toBe(2700);
+    expect(summaryWithBreaks.remainingWorkSeconds).toBe(2700);
+    expect(summaryWithBreaks.breakSeconds).toBe(600);
+    expect(summaryWithBreaks.remainingSeconds).toBe(3300);
+    expect(summaryWithBreaks.estimatedFinishAt).toBe(nowMs + 3300 * 1000);
+    expect(summaryWithBreaks.completionPercent).toBe(0);
+    expect(summaryWithBreaks.allDone).toBe(false);
+
+    // Complete Sub 1 (600s of 2700s = 22%)
+    useTasksStore.getState().toggleComplete(s1.ulid);
+    const updatedTasks = useTasksStore.getState().tasks;
+    const afterSub1 = getTaskEtaSummary(updatedTasks, true, 300, nowMs);
+    expect(afterSub1.totalSeconds).toBe(2700);
+    expect(afterSub1.remainingWorkSeconds).toBe(2100);
+    expect(afterSub1.breakSeconds).toBe(300); // 1 break between remaining 2 leaves
+    expect(afterSub1.remainingSeconds).toBe(2400);
+    expect(afterSub1.completionPercent).toBe(22);
+  });
+
+  it("strictly excludes Later tasks from active focus task, remaining count, and ETA summary, and keeps subtasks with parent", () => {
+    const todayParent = useTasksStore.getState().addTask({
+      name: "Today parent",
+      durationSec: 900,
+    });
+    const todaySub1 = useTasksStore.getState().addSubtask(todayParent.ulid, {
+      name: "Today sub 1",
+      durationSec: 600,
+    })!;
+    const todaySub2 = useTasksStore.getState().addSubtask(todayParent.ulid, {
+      name: "Today sub 2",
+      durationSec: 600,
+    })!;
+
+    const laterParent = useTasksStore.getState().addTask({
+      name: "Backlog task",
+      durationSec: 3600,
+    });
+    const laterSub = useTasksStore.getState().addSubtask(laterParent.ulid, {
+      name: "Backlog child",
+      durationSec: 1800,
+    })!;
+
+    // Move backlog parent to Later -> child follows automatically
+    expect(useTasksStore.getState().toggleLater(laterParent.ulid, true)).toBe(true);
+    let tasks = useTasksStore.getState().tasks;
+    expect(tasks.find((t) => t.ulid === laterParent.ulid)?.later).toBe(true);
+    expect(tasks.find((t) => t.ulid === laterSub.ulid)?.later).toBe(true);
+
+    // Active focus task picks first uncompleted Today subtask
+    expect(getActiveFocusTask(tasks)?.ulid).toBe(todaySub1.ulid);
+    expect(getRemainingTaskCount(tasks)).toBe(1);
+    expect(getTaskEtaSummary(tasks, false, 600).totalSeconds).toBe(1200);
+
+    // Completing todaySub1 advances active focus task to todaySub2
+    useTasksStore.getState().toggleComplete(todaySub1.ulid);
+    tasks = useTasksStore.getState().tasks;
+    expect(getActiveFocusTask(tasks)?.ulid).toBe(todaySub2.ulid);
+
+    // Completing todaySub2 auto-completes parent -> active focus is null (Later still ignored!)
+    useTasksStore.getState().toggleComplete(todaySub2.ulid);
+    tasks = useTasksStore.getState().tasks;
+    expect(getActiveFocusTask(tasks)).toBeNull();
+    expect(getRemainingTaskCount(tasks)).toBe(0);
+    expect(getTaskEtaSummary(tasks, false, 600).allDone).toBe(true);
+  });
+
+  it("logs IndexedDB task stat and triggers confetti ONLY when all Today tasks become done", async () => {
+    const t1 = useTasksStore.getState().addTask({ name: "Task 1", durationSec: 900 });
+    const t2 = useTasksStore.getState().addTask({ name: "Task 2", durationSec: 900 });
+    const laterTask = useTasksStore.getState().addTask({
+      name: "Someday task",
+      durationSec: 900,
+      later: true,
+    });
+
+    // Complete first Today task -> stat logged, NO confetti yet
+    useTasksStore.getState().toggleComplete(t1.ulid);
+    expect(confettiMock).not.toHaveBeenCalled();
+
+    // Complete second (final) Today task -> stat logged AND confetti triggers (Later ignored!)
+    useTasksStore.getState().toggleComplete(t2.ulid);
+    expect(confettiMock).toHaveBeenCalledTimes(1);
+
+    // Wait a tick for async IndexedDB putStat calls to resolve
+    await new Promise((r) => setTimeout(r, 15));
+    const stats = await justFocusDb.getAllStats();
+    const taskStats = stats.filter((s) => s.type === "tasks");
+    expect(taskStats).toHaveLength(2);
+    expect(taskStats.every((s) => s.duration === 1)).toBe(true);
+
+    // Completing Later task does NOT re-trigger Today all-done confetti
+    confettiMock.mockClear();
+    useTasksStore.getState().toggleComplete(laterTask.ulid);
+    expect(confettiMock).not.toHaveBeenCalled();
+  });
+
+  it("reorders tasks within Today, within Later, and across the Later bar keeping subtasks attached", () => {
+    const a = useTasksStore.getState().addTask({ name: "A" });
+    const aSub = useTasksStore.getState().addSubtask(a.ulid, { name: "A-sub" })!;
+    const b = useTasksStore.getState().addTask({ name: "B" });
+    const c = useTasksStore.getState().addTask({ name: "C" });
+
+    // Reorder within Today: move C before A
+    useTasksStore.getState().reorderTasks(c.ulid, a.ulid);
+    expect(
+      getTopLevelTasks(useTasksStore.getState().tasks, false).map((t) => t.name)
+    ).toEqual(["C", "A", "B"]);
+
+    // Drag A across the Later bar -> moves A + A-sub to Later and opens laterOpen
+    useTasksStore.getState().reorderTasks(a.ulid, LATER_BAR_DROP_ID);
+    let tasks = useTasksStore.getState().tasks;
+    expect(useTasksStore.getState().laterOpen).toBe(true);
+    expect(getTopLevelTasks(tasks, false).map((t) => t.name)).toEqual(["C", "B"]);
+    expect(getTopLevelTasks(tasks, true).map((t) => t.name)).toEqual(["A"]);
+    expect(tasks.find((t) => t.ulid === aSub.ulid)?.later).toBe(true);
+
+    // Drag B directly onto A in Later -> moves B to Later ahead of A
+    useTasksStore.getState().reorderTasks(b.ulid, a.ulid);
+    tasks = useTasksStore.getState().tasks;
+    expect(getTopLevelTasks(tasks, true).map((t) => t.name)).toEqual(["B", "A"]);
+
+    // Reorder within Later: move A before B
+    useTasksStore.getState().reorderTasks(a.ulid, b.ulid);
+    tasks = useTasksStore.getState().tasks;
+    expect(getTopLevelTasks(tasks, true).map((t) => t.name)).toEqual(["A", "B"]);
+
+    // Drag A back across Later bar -> returns A + A-sub to Today!
+    useTasksStore.getState().reorderTasks(a.ulid, LATER_BAR_DROP_ID);
+    tasks = useTasksStore.getState().tasks;
+    expect(getTopLevelTasks(tasks, false).map((t) => t.name)).toEqual(["C", "A"]);
+    expect(tasks.find((t) => t.ulid === aSub.ulid)?.later).toBe(false);
+  });
+
+  it("persists tasks and laterOpen state to localStorage under justfocus_tasks_v1", () => {
+    useTasksStore.getState().addTask({ name: "Persisted task", durationSec: 1800 });
+    useTasksStore.getState().setLaterOpen(true);
+
+    const raw = window.localStorage.getItem(TASKS_STORAGE_KEY);
+    expect(raw).not.toBeNull();
+    const parsed = JSON.parse(raw!) as {
+      state: { tasks: Array<{ name: string }>; laterOpen: boolean };
+    };
+    expect(parsed.state.tasks[0]?.name).toBe("Persisted task");
+    expect(parsed.state.laterOpen).toBe(true);
+  });
+});
