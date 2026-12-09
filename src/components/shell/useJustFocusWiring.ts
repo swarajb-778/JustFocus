@@ -204,7 +204,7 @@ export function useJustFocusWiring(
         markOnboardingCompleted();
         useAppStore
           .getState()
-          .pushToast("Email verified — you're signed in!", { tone: "success" });
+          .pushToast("You're signed in to JustFocus!", { tone: "success" });
       } else if (authErrorParam) {
         useAppStore
           .getState()

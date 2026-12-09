@@ -238,6 +238,34 @@ export function SettingsAccountPanel() {
     }
   };
 
+  const handleGoogleSignIn = async () => {
+    setAuthError(null);
+    setAuthMessage(null);
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) {
+      setAuthMessage(
+        "Supabase keys are not configured yet. JustFocus works 100% locally in your browser."
+      );
+      return;
+    }
+
+    setAuthBusy(true);
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: {
+        redirectTo:
+          typeof window !== "undefined"
+            ? `${window.location.origin}/auth/callback`
+            : undefined,
+      },
+    });
+    setAuthBusy(false);
+
+    if (error) {
+      setAuthError(error.message);
+    }
+  };
+
   const handleSignOut = async () => {
     const supabase = getSupabaseBrowserClient();
     if (supabase) {
@@ -449,43 +477,72 @@ export function SettingsAccountPanel() {
             </div>
 
             {cloudConfigured ? (
-              <form
-                onSubmit={(e) => void handleAuthSubmit(e)}
-                className="grid grid-cols-1 gap-3 sm:grid-cols-2"
-              >
-                <input
-                  type="email"
-                  required
-                  value={authEmail}
-                  onChange={(e) => setAuthEmail(e.target.value)}
-                  placeholder="Email address"
-                  aria-label="Account email"
-                  className="rounded-xl border border-[var(--jf-border-hover)] bg-white/[0.04] px-3 py-2 text-sm text-white placeholder:text-[var(--jf-fg-subtle)] focus:border-[var(--jf-accent)] focus:outline-none"
-                />
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={authPassword}
-                  onChange={(e) => setAuthPassword(e.target.value)}
-                  placeholder="Password"
-                  aria-label="Account password"
-                  className="rounded-xl border border-[var(--jf-border-hover)] bg-white/[0.04] px-3 py-2 text-sm text-white placeholder:text-[var(--jf-fg-subtle)] focus:border-[var(--jf-accent)] focus:outline-none"
-                />
-                <div className="sm:col-span-2">
-                  <button
-                    type="submit"
-                    disabled={authBusy}
-                    className="rounded-xl bg-[var(--jf-accent)] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[var(--jf-accent-hover)] disabled:opacity-60"
-                  >
-                    {authBusy
-                      ? "Working…"
-                      : authMode === "login"
-                        ? "Sign in with email"
-                        : "Create account"}
-                  </button>
-                </div>
-              </form>
+              <div className="space-y-3">
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={() => void handleGoogleSignIn()}
+                  className="flex w-full items-center justify-center gap-2.5 rounded-xl bg-white px-4 py-2 text-xs font-semibold text-[#111118] shadow-sm transition-colors hover:bg-white/92 disabled:opacity-60 sm:w-auto"
+                >
+                  <svg className="size-3.5" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="#4285F4"
+                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                    />
+                  </svg>
+                  <span>Continue with Google</span>
+                </button>
+
+                <form
+                  onSubmit={(e) => void handleAuthSubmit(e)}
+                  className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+                >
+                  <input
+                    type="email"
+                    required
+                    value={authEmail}
+                    onChange={(e) => setAuthEmail(e.target.value)}
+                    placeholder="Email address"
+                    aria-label="Account email"
+                    className="rounded-xl border border-[var(--jf-border-hover)] bg-white/[0.04] px-3 py-2 text-sm text-white placeholder:text-[var(--jf-fg-subtle)] focus:border-[var(--jf-accent)] focus:outline-none"
+                  />
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={authPassword}
+                    onChange={(e) => setAuthPassword(e.target.value)}
+                    placeholder="Password"
+                    aria-label="Account password"
+                    className="rounded-xl border border-[var(--jf-border-hover)] bg-white/[0.04] px-3 py-2 text-sm text-white placeholder:text-[var(--jf-fg-subtle)] focus:border-[var(--jf-accent)] focus:outline-none"
+                  />
+                  <div className="sm:col-span-2">
+                    <button
+                      type="submit"
+                      disabled={authBusy}
+                      className="rounded-xl bg-[var(--jf-accent)] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[var(--jf-accent-hover)] disabled:opacity-60"
+                    >
+                      {authBusy
+                        ? "Working…"
+                        : authMode === "login"
+                          ? "Sign in with email"
+                          : "Create account"}
+                    </button>
+                  </div>
+                </form>
+              </div>
             ) : (
               <div className="rounded-xl border border-[var(--jf-border)] bg-white/[0.03] p-3.5 text-xs leading-relaxed text-[var(--jf-fg-muted)]">
                 <div className="flex items-center gap-2 font-semibold text-white">
