@@ -1,0 +1,30 @@
+# Dependencies & Build
+node_modules/
+.next/
+dist/
+build/
+out/
+.turbo/
+.vercel/
+*.tsbuildinfo
+
+# Env & Secrets
+.env
+.env*.local
+
+# OS & Editor
+.DS_Store
+*.swp
+*.swo
+
+# Large REA raw captures/exports (keep structured reports & summaries tracked)
+rea/captures/*.json
+rea/scripts/
+rea/evidence/*.json
+!rea/reports/**
+rea/reports/bundle-deep-extract.json
+rea/reports/bundle-subsystems.txt
+rea/reports/dom-settings-extracted.txt
+rea/captures/screens/
+rea/captures/*.png
+rea/captures/*.html
