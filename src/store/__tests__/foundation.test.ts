@@ -19,6 +19,16 @@ import {
   findOrphanedTimerRecords,
 } from "@/hooks/useTabHeartbeat";
 import { attachDialogClosedByFallback } from "@/lib/polyfills";
+import { THEMES_CATALOG, getThemeById } from "@/data/themes";
+import { ALERT_SOUNDS, SOUNDS_CATALOG } from "@/data/sounds";
+import { CURATED_STATIONS, parseMusicEmbedUrl } from "@/data/music";
+import {
+  DYNAMIC_TALLIES,
+  FLIP_CLOCK_THEMES,
+  STATIC_TALLIES,
+} from "@/data/tallies";
+import { CLOCK_FONTS } from "@/data/fonts";
+import { QUOTES_LIBRARY } from "@/data/quotes";
 
 describe("JustFocus Wave 0 Foundation", () => {
   beforeEach(() => {
@@ -307,6 +317,27 @@ describe("JustFocus Wave 0 Foundation", () => {
       expect(isOpen).toBe(false);
 
       detach();
+    });
+  });
+
+  describe("Merged Wave 0B Clean-Room Catalogs Alignment", () => {
+    it("exposes expected catalog counts and resolves legacy theme aliases", () => {
+      expect(THEMES_CATALOG).toHaveLength(96);
+      expect(SOUNDS_CATALOG).toHaveLength(43);
+      expect(ALERT_SOUNDS).toHaveLength(12);
+      expect(CURATED_STATIONS).toHaveLength(8);
+      expect(STATIC_TALLIES).toHaveLength(9);
+      expect(DYNAMIC_TALLIES).toHaveLength(15);
+      expect(FLIP_CLOCK_THEMES).toHaveLength(9);
+      expect(CLOCK_FONTS).toHaveLength(12);
+      expect(QUOTES_LIBRARY.length).toBeGreaterThanOrEqual(80);
+
+      expect(getThemeById("Thermal")?.id).toBe("Thermal");
+      expect(getThemeById("totoforest")?.id).toBe("TotoForest");
+      expect(getThemeById("white")?.isLight).toBe(true);
+      expect(
+        parseMusicEmbedUrl("https://youtu.be/jfKfPfyJRdk")?.platform
+      ).toBe("youtube");
     });
   });
 });

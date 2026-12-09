@@ -29,6 +29,7 @@ import {
   useSettingsStore,
 } from "@/store/useSettingsStore";
 import { installDialogClosedByPolyfill } from "@/lib/polyfills";
+import { getThemeById } from "@/data/themes";
 import { useViewportScale } from "@/hooks/useViewportScale";
 import { useWakeLock } from "@/hooks/useWakeLock";
 import { useTabHeartbeat } from "@/hooks/useTabHeartbeat";
@@ -155,12 +156,20 @@ export function DashboardShell({
     effectiveSettings.ambientTheme.ambientTheme,
   ]);
 
+  // Resolve current mode's active theme object from catalog
+  const activeTheme = useMemo(
+    () => getThemeById(activeThemeId),
+    [activeThemeId]
+  );
+
   // Mirror shell state onto DOM data attributes for CSS tokens & Clear Mode
   useEffect(() => {
     if (typeof document === "undefined") return;
+    const isLightTheme =
+      activeTheme?.isLight ?? LIGHT_THEME_IDS.has(activeThemeId);
     document.body.dataset.dashboardMode = dashboardMode;
     document.body.dataset.clear = clearModeActive ? "on" : "off";
-    document.documentElement.dataset.themeTone = LIGHT_THEME_IDS.has(activeThemeId)
+    document.documentElement.dataset.themeTone = isLightTheme
       ? "light"
       : "dark";
     document.documentElement.style.setProperty(
@@ -170,6 +179,7 @@ export function DashboardShell({
   }, [
     dashboardMode,
     clearModeActive,
+    activeTheme,
     activeThemeId,
     effectiveSettings.clock.clockScale,
   ]);
@@ -252,9 +262,12 @@ export function DashboardShell({
       >
         {slots?.background ?? (
           <div
-            className="h-full w-full"
+            className="h-full w-full transition-[background] duration-500"
             style={{
               background:
+                activeTheme?.gradient ??
+                activeTheme?.background ??
+                activeTheme?.fallbackGradient ??
                 "radial-gradient(circle at 20% 20%, #ff7b54 0%, rgba(255, 123, 84, 0) 48%), radial-gradient(circle at 82% 28%, #8f3dff 0%, rgba(143, 61, 255, 0) 52%), radial-gradient(circle at 52% 85%, #232559 0%, #090913 78%)",
             }}
           />

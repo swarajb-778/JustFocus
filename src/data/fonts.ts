@@ -1,36 +1,18 @@
-export type ClockFontId =
-  | 'Default'
-  | 'Default Thin'
-  | 'Soft'
-  | 'Bubble'
-  | 'Minimal Light'
-  | 'Minimal'
-  | 'Serif'
-  | 'Serif Condensed'
-  | 'Sporty'
-  | 'Heavy Wide'
-  | 'Digital'
-  | 'Handwritten';
+import type {
+  ClockFontConfig,
+  ClockFontId,
+  ClockScale,
+  ClockSizeLabel,
+  ClockSizeOption,
+} from '@/types';
 
-export type ClockScale = 1 | 1.35 | 1.8;
-export type ClockSizeLabel = 'Small' | 'Regular' | 'Huge';
-
-export interface ClockFontConfig {
-  id: ClockFontId;
-  label: string;
-  cssVariable: string;
-  fontFamily: string;
-  fontWeight: number;
-  letterSpacing: string;
-  lineHeight: number;
-  tabularNums: boolean;
-}
-
-export interface ClockSizeOption {
-  id: ClockSizeLabel;
-  label: ClockSizeLabel;
-  scale: ClockScale;
-}
+export type {
+  ClockFontConfig,
+  ClockFontId,
+  ClockScale,
+  ClockSizeLabel,
+  ClockSizeOption,
+};
 
 export const CLOCK_FONTS: readonly ClockFontConfig[] = [
   {

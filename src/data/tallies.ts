@@ -1,87 +1,28 @@
-export type StaticTallyId =
-  | 'dots'
-  | 'hearts'
-  | 'stars'
-  | 'tomatoes'
-  | 'bolts'
-  | 'graduation'
-  | 'snowflake'
-  | 'snowman'
-  | 'christmasTree';
+import type {
+  DynamicTallyId,
+  DynamicTallyItem,
+  FlipClockTheme,
+  FlipThemeId,
+  StaticTallyId,
+  StaticTallyItem,
+  TallyId,
+  TallyItem,
+  TaskDurationOption,
+  TaskTagColor,
+} from '@/types';
 
-export type DynamicTallyId =
-  | 'growingTree'
-  | 'flowerBloom'
-  | 'studyGrind'
-  | 'goingToSpace'
-  | 'nycVacation'
-  | 'tokyoVacation'
-  | 'beachVacation'
-  | 'mountainClimb'
-  | 'selfCareEve'
-  | 'mealPrep'
-  | 'rainRainbow'
-  | 'stem'
-  | 'medical'
-  | 'law'
-  | 'art';
-
-export type TallyId = StaticTallyId | DynamicTallyId;
-
-export type FlipThemeId =
-  | 'black'
-  | 'white'
-  | 'sakura'
-  | 'sky'
-  | 'matcha'
-  | 'lofi'
-  | 'peach'
-  | 'honey'
-  | 'cream';
-
-export interface StaticTallyItem {
-  id: StaticTallyId;
-  name: string;
-  group: 'static';
-  symbol: string;
-  emoji?: string;
-  svgPath?: string;
-  preview: string;
-}
-
-export interface DynamicTallyItem {
-  id: DynamicTallyId;
-  name: string;
-  group: 'dynamic';
-  stages: readonly [string, string, string, string];
-  preview: string;
-}
-
-export type TallyItem = StaticTallyItem | DynamicTallyItem;
-
-export interface FlipClockTheme {
-  id: FlipThemeId;
-  name: string;
-  bg: string;
-  cardBg: string;
-  cardBottomBg: string;
-  text: string;
-  divider: string;
-  accent: string;
-  isLight: boolean;
-}
-
-export interface TaskTagColor {
-  id: string;
-  name: string;
-  hex: string;
-  softBg: string;
-}
-
-export interface TaskDurationOption {
-  label: string;
-  seconds: number;
-}
+export type {
+  DynamicTallyId,
+  DynamicTallyItem,
+  FlipClockTheme,
+  FlipThemeId,
+  StaticTallyId,
+  StaticTallyItem,
+  TallyId,
+  TallyItem,
+  TaskDurationOption,
+  TaskTagColor,
+};
 
 export const STATIC_TALLIES: readonly StaticTallyItem[] = [
   {

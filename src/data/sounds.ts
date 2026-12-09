@@ -1,4 +1,38 @@
-export const SOUND_CATEGORIES = [
+import type {
+  AlertNote,
+  AlertSoundId,
+  AlertSoundItem,
+  NoiseColor,
+  SoundCategory,
+  SoundCategoryFilter,
+  SoundItem,
+  SoundSynthProfile,
+  SynthBinauralConfig,
+  SynthDroneLayer,
+  SynthFilterConfig,
+  SynthImpulseConfig,
+  SynthImpulseKind,
+  SynthLfoConfig,
+} from '@/types';
+
+export type {
+  AlertNote,
+  AlertSoundId,
+  AlertSoundItem,
+  NoiseColor,
+  SoundCategory,
+  SoundCategoryFilter,
+  SoundItem,
+  SoundSynthProfile,
+  SynthBinauralConfig,
+  SynthDroneLayer,
+  SynthFilterConfig,
+  SynthImpulseConfig,
+  SynthImpulseKind,
+  SynthLfoConfig,
+};
+
+export const SOUND_CATEGORIES: readonly SoundCategoryFilter[] = [
   'All',
   'Weather',
   'Nature',
@@ -7,128 +41,6 @@ export const SOUND_CATEGORIES = [
   'Focus',
   'Niche',
 ] as const;
-
-export type SoundCategoryFilter = (typeof SOUND_CATEGORIES)[number];
-export type SoundCategory = Exclude<SoundCategoryFilter, 'All'>;
-
-export type AlertSoundId =
-  | 'sparkle'
-  | 'TrainArrival'
-  | 'CommuterJingle'
-  | 'gameShow'
-  | 'airport'
-  | 'soft'
-  | 'chime'
-  | 'piano'
-  | 'success'
-  | 'levelUp'
-  | 'applause'
-  | 'none';
-
-export type NoiseColor = 'white' | 'pink' | 'brown';
-
-export interface SynthFilterConfig {
-  type: 'lowpass' | 'highpass' | 'bandpass' | 'peaking' | 'notch';
-  frequency: number;
-  Q?: number;
-  gain?: number;
-}
-
-export interface SynthLfoConfig {
-  rateHz: number;
-  depth: number;
-  target: 'gain' | 'frequency';
-  waveform?: 'sine' | 'triangle';
-}
-
-export type SynthImpulseKind =
-  | 'raindrops'
-  | 'crackle'
-  | 'thunder'
-  | 'birds'
-  | 'crickets'
-  | 'chime'
-  | 'keys'
-  | 'clock'
-  | 'bubbles'
-  | 'chatter'
-  | 'whale'
-  | 'pins'
-  | 'vinyl'
-  | 'purr'
-  | 'trainRhythm'
-  | 'utensils';
-
-export interface SynthImpulseConfig {
-  kind: SynthImpulseKind;
-  ratePerSec: number;
-  gain: number;
-  minFreq: number;
-  maxFreq: number;
-  decaySec: number;
-}
-
-export interface SynthBinauralConfig {
-  carrierHz: number;
-  beatHz: number;
-  padGain: number;
-}
-
-export interface SynthDroneLayer {
-  waveform: 'sine' | 'triangle' | 'sawtooth';
-  frequency: number;
-  gain: number;
-  detune?: number;
-}
-
-export interface SoundSynthProfile {
-  noise?: {
-    color: NoiseColor;
-    gain: number;
-    filters: SynthFilterConfig[];
-  };
-  secondaryNoise?: {
-    color: NoiseColor;
-    gain: number;
-    filters: SynthFilterConfig[];
-  };
-  lfo?: SynthLfoConfig;
-  impulses?: SynthImpulseConfig[];
-  binaural?: SynthBinauralConfig;
-  drones?: SynthDroneLayer[];
-  masterGain: number;
-  stereoWidth?: number;
-}
-
-export interface SoundItem {
-  id: string;
-  name: string;
-  emoji: string;
-  tags: SoundCategory[];
-  categories: SoundCategory[];
-  description?: string;
-  defaultVolume: number;
-  synthProfile: SoundSynthProfile;
-}
-
-export interface AlertNote {
-  frequency: number;
-  startSec: number;
-  durationSec: number;
-  waveform: 'sine' | 'triangle' | 'square' | 'sawtooth' | 'noise';
-  gain: number;
-  attackSec?: number;
-  releaseSec?: number;
-  filterFreq?: number;
-}
-
-export interface AlertSoundItem {
-  id: AlertSoundId;
-  label: string;
-  name: string;
-  emoji: string;
-  notes: AlertNote[];
-}
 
 export const MAX_SIMULTANEOUS_SOUNDS = 5;
 

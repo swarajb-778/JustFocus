@@ -1,64 +1,22 @@
-export type ThemeCategory =
-  | 'gradients'
-  | 'abstract'
-  | 'scenic'
-  | 'nature'
-  | 'urban'
-  | 'interior'
-  | 'animated';
+import type {
+  AnimatedSceneEffect,
+  ThemeCategory,
+  ThemeCategoryMeta,
+  ThemeColorPalette,
+  ThemeFilters,
+  ThemeItem,
+  ThemeType,
+} from '@/types';
 
-export type ThemeType =
-  | 'gradient'
-  | 'color'
-  | 'abstract'
-  | 'image'
-  | 'animated'
-  | 'animated-scene';
-
-export type AnimatedSceneEffect = 'rain' | 'embers' | 'snow';
-
-export interface ThemeCategoryMeta {
-  id: ThemeCategory;
-  label: string;
-  description: string;
-}
-
-export interface ThemeFilters {
-  type: string;
-  environment?: string;
-  brightness: 'Light' | 'Dark';
-  color: string;
-}
-
-export interface ThemeColorPalette {
-  background: string;
-  foreground: string;
-  accent?: string;
-  buttonBg?: string;
-  buttonText?: string;
-}
-
-export interface ThemeItem {
-  id: string;
-  name: string;
-  category: ThemeCategory;
-  type: ThemeType;
-  gradient?: string;
-  background?: string;
-  foreground?: string;
-  fallbackGradient: string;
-  grain?: boolean;
-  patternStyle?: string;
-  imageUrl?: string;
-  thumbUrl?: string;
-  shaderColors?: readonly [string, string, string, string];
-  effect?: AnimatedSceneEffect;
-  colors?: ThemeColorPalette;
-  filters: ThemeFilters;
-  showOnAmbient: boolean;
-  overlayOpacity: number;
-  isLight?: boolean;
-}
+export type {
+  AnimatedSceneEffect,
+  ThemeCategory,
+  ThemeCategoryMeta,
+  ThemeColorPalette,
+  ThemeFilters,
+  ThemeItem,
+  ThemeType,
+};
 
 export const THEME_CATEGORIES: readonly ThemeCategoryMeta[] = [
   {

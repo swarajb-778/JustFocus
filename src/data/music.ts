@@ -1,22 +1,6 @@
-export type MusicPlatform = 'spotify' | 'youtube' | 'apple' | 'soundcloud' | 'amazon';
+import type { MusicPlatform, MusicStation, ParsedMusicEmbed } from '@/types';
 
-export interface MusicStation {
-  id: string;
-  name: string;
-  emoji: string;
-  description: string;
-  spotifyUri: string;
-  uri: string;
-  embedUrl: string;
-  platform: MusicPlatform;
-}
-
-export interface ParsedMusicEmbed {
-  platform: MusicPlatform;
-  embedUrl: string;
-  title: string;
-  originalUri: string;
-}
+export type { MusicPlatform, MusicStation, ParsedMusicEmbed };
 
 export const CURATED_STATIONS: readonly MusicStation[] = [
   {

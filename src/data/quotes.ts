@@ -1,30 +1,26 @@
-export const QUOTE_CATEGORIES = [
+import type {
+  DynamicGreetingsPool,
+  GreetingPeriod,
+  QuoteCategory,
+  QuoteCategoryFilter,
+  QuoteItem,
+} from '@/types';
+
+export type {
+  DynamicGreetingsPool,
+  GreetingPeriod,
+  QuoteCategory,
+  QuoteCategoryFilter,
+  QuoteItem,
+};
+
+export const QUOTE_CATEGORIES: readonly QuoteCategoryFilter[] = [
   'All',
   'Motivational',
   'Inspirational',
   'Self Care',
   'Gratitude',
 ] as const;
-
-export type QuoteCategoryFilter = (typeof QUOTE_CATEGORIES)[number];
-export type QuoteCategory = Exclude<QuoteCategoryFilter, 'All'>;
-
-export interface QuoteItem {
-  id: string;
-  text: string;
-  author?: string;
-  category: QuoteCategory;
-}
-
-export type GreetingPeriod = 'morning' | 'afternoon' | 'evening' | 'night' | 'generic';
-
-export interface DynamicGreetingsPool {
-  morning: readonly string[];
-  afternoon: readonly string[];
-  evening: readonly string[];
-  night: readonly string[];
-  generic: readonly string[];
-}
 
 export const QUOTES_LIBRARY: readonly QuoteItem[] = [
   // Motivational (21)
