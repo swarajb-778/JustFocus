@@ -309,7 +309,7 @@ export function FocusTimerHero({
         <div
           role="tablist"
           aria-label="Timer phases"
-          className="inline-flex items-center gap-5 sm:gap-7"
+          className="inline-flex items-start gap-5 sm:gap-7"
         >
           {tabs.map((tab) => {
             const active = phase === tab.phase;

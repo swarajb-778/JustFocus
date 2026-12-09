@@ -370,9 +370,11 @@ export function DashboardShell({
     openSettings(defaultTab !== "none" ? defaultTab : undefined);
   }, [effectiveSettings.extras.defaultTab, openSettings]);
 
+  const activeMode: DashboardMode = mounted ? dashboardMode : initialMode;
+
   const pinTasksActive =
     mounted &&
-    dashboardMode === "focus" &&
+    activeMode === "focus" &&
     effectiveSettings.pomodorotimer.pinTasks;
 
   const showTasksDrawer = activeDrawer === "tasks" || pinTasksActive;
@@ -406,7 +408,7 @@ export function DashboardShell({
   return (
     <div
       className="relative flex min-h-dvh w-full flex-col overflow-hidden"
-      data-dashboard-mode={dashboardMode}
+      data-dashboard-mode={activeMode}
       data-clear={clearModeActive ? "on" : "off"}
     >
       {/* 1. 4-Layer Full-Bleed Background */}
@@ -415,7 +417,7 @@ export function DashboardShell({
         aria-hidden="true"
         className="pointer-events-none fixed inset-0 z-[var(--jf-z-background)]"
       >
-        {slots?.background ?? <BackgroundRenderer />}
+        {slots?.background ?? <BackgroundRenderer modeOverride={activeMode} />}
       </div>
 
       {/* 2. Top Center Floating Banners (Shared Room & Shared Setup Preset) */}
@@ -475,10 +477,12 @@ export function DashboardShell({
             </button>
 
             <div className="flex shrink-0 items-start justify-end">
-              {dashboardMode === "ambient" ? (
+              {activeMode === "ambient" ? (
                 <AmbientMiniTimer />
               ) : (
-                <QuoteDisplay />
+                <QuoteDisplay
+                  placement={activeMode === "focus" ? "focus" : "home"}
+                />
               )}
             </div>
           </>
@@ -495,15 +499,15 @@ export function DashboardShell({
         <div className="jf-stage-scalable flex w-full max-w-4xl flex-col items-center justify-center text-center">
           {slots?.hero ?? (
             <>
-              {dashboardMode === "home" && <HomeClockHero />}
-              {dashboardMode === "focus" && (
+              {activeMode === "home" && <HomeClockHero />}
+              {activeMode === "focus" && (
                 <FocusTimerHero
                   activeTask={activeFocusTask}
                   onTogglePip={togglePip}
                   disableInternalClearModeHook
                 />
               )}
-              {dashboardMode === "ambient" && (
+              {activeMode === "ambient" && (
                 <span className="sr-only">Ambient scene active</span>
               )}
             </>
@@ -679,7 +683,7 @@ export function DashboardShell({
                   className="jf-glass-pill gap-1 p-1"
                 >
                   {modeItems.map((item) => {
-                    const active = dashboardMode === item.id;
+                    const active = activeMode === item.id;
                     return (
                       <button
                         key={item.id}
@@ -762,7 +766,7 @@ export function DashboardShell({
             <SessionReviewModal />
             <RoomJoinModal />
             <ClearModeHint />
-            {dashboardMode !== "focus" && completionBanner && (
+            {activeMode !== "focus" && completionBanner && (
               <div
                 data-clear-keep="true"
                 className="fixed inset-x-0 top-16 z-[var(--jf-z-toast)] flex justify-center px-4"

@@ -40,7 +40,7 @@ export function HomeClockHero({
   const effectiveSettings = useEffectiveSettings();
   const setSetting = useSettingsStore((s) => s.setSetting);
 
-  const [liveNow, setLiveNow] = useState<Date>(() => nowOverride ?? new Date());
+  const [liveNow, setLiveNow] = useState<Date | null>(() => nowOverride ?? null);
   const [randomSeed, setRandomSeed] = useState<number>(() =>
     typeof greetingIndex === "number" ? greetingIndex : 0
   );
@@ -61,9 +61,10 @@ export function HomeClockHero({
     setRandomSeed(Math.floor(Math.random() * 100));
   }, [greetingIndex]);
 
-  // Live 1-second tick when no fixed `now` override is supplied
+  // Live 1-second tick when no fixed `now` override is supplied (starts after hydration)
   useEffect(() => {
     if (nowOverride) return undefined;
+    setLiveNow(new Date());
     const interval = window.setInterval(() => {
       setLiveNow(new Date());
     }, 1000);
@@ -96,29 +97,48 @@ export function HomeClockHero({
 
   const timeParts = useMemo(
     () =>
-      formatClockParts(
-        currentNow,
-        clockSettings.clockStyle,
-        clockSettings.showSeconds
-      ),
+      currentNow
+        ? formatClockParts(
+            currentNow,
+            clockSettings.clockStyle,
+            clockSettings.showSeconds
+          )
+        : {
+            hours: "--",
+            hoursPadded: "--",
+            minutes: "--",
+            seconds: "--",
+            period: null,
+            formatted: clockSettings.showSeconds ? "--:--:--" : "--:--",
+          },
     [currentNow, clockSettings.clockStyle, clockSettings.showSeconds]
   );
 
-  const greetingBucket = resolveGreetingBucket(
-    currentNow.getHours(),
-    clockSettings.showDynamicGreetings
-  );
+  const greetingBucket = currentNow
+    ? resolveGreetingBucket(
+        currentNow.getHours(),
+        clockSettings.showDynamicGreetings
+      )
+    : "generic";
 
   const greetingTemplate = useMemo(
     () =>
-      selectGreetingTemplate(
-        currentNow.getHours(),
-        clockSettings.showDynamicGreetings,
-        greetingIndex ?? randomSeed
-      ),
+      currentNow
+        ? selectGreetingTemplate(
+            currentNow.getHours(),
+            clockSettings.showDynamicGreetings,
+            greetingIndex ?? randomSeed
+          )
+        : selectGreetingTemplate(12, false, 0),
     // Keep greeting stable within the same bucket/mode so it never flickers on every tick
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [greetingBucket, clockSettings.showDynamicGreetings, greetingIndex, randomSeed]
+    [
+      currentNow !== null,
+      greetingBucket,
+      clockSettings.showDynamicGreetings,
+      greetingIndex,
+      randomSeed,
+    ]
   );
 
   const splitGreeting = useMemo(
@@ -196,7 +216,7 @@ export function HomeClockHero({
           >
             {splitGreeting.hasPlaceholder ? (
               <>
-                <span>{splitGreeting.before}</span>
+                <span suppressHydrationWarning>{splitGreeting.before}</span>
                 {dashboardName && !isEditingName ? (
                   <span data-testid="greeting-user-name">{dashboardName}</span>
                 ) : isEditingName ? (
@@ -224,7 +244,7 @@ export function HomeClockHero({
                     your name
                   </button>
                 )}
-                <span>{splitGreeting.after}</span>
+                <span suppressHydrationWarning>{splitGreeting.after}</span>
               </>
             ) : (
               greetingTemplate
@@ -293,7 +313,7 @@ export function HomeClockHero({
           data-testid="home-clock-time"
           data-clock-font={fontConfig.id}
           data-clock-scale={clockSettings.clockScale}
-          dateTime={currentNow.toISOString()}
+          dateTime={currentNow ? currentNow.toISOString() : undefined}
           suppressHydrationWarning
           className="select-none transition-[font-size] duration-200"
           style={{

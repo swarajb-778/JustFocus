@@ -173,7 +173,7 @@ function ToolbarButton({
         e.preventDefault();
       }}
       onClick={onClick}
-      className={`flex size-7 items-center justify-center rounded-md transition-colors disabled:opacity-35 ${
+      className={`flex size-[26px] items-center justify-center rounded-md transition-colors disabled:opacity-35 ${
         active
           ? "bg-[var(--jf-accent)]/30 text-white ring-1 ring-[var(--jf-accent)]/50"
           : "text-[var(--jf-fg-muted)] hover:bg-white/10 hover:text-white"
@@ -301,7 +301,7 @@ export function NotepadDrawer({ className = "" }: NotepadDrawerProps) {
     <section
       aria-label="Notepad"
       data-testid="notepad-drawer"
-      className={`jf-glass-panel flex w-[min(92vw,440px)] flex-col overflow-hidden text-left ${className}`}
+      className={`jf-glass-panel flex w-[min(92vw,464px)] flex-col overflow-hidden text-left ${className}`}
     >
       {/* Scoped TipTap Prose & Checklist Styling */}
       <style>{`
@@ -481,7 +481,7 @@ export function NotepadDrawer({ className = "" }: NotepadDrawerProps) {
 
             <span
               aria-hidden="true"
-              className="mx-1 h-4 w-px bg-[var(--jf-border)]"
+              className="mx-0.5 h-4 w-px bg-[var(--jf-border)]"
             />
 
             <ToolbarButton
@@ -517,7 +517,7 @@ export function NotepadDrawer({ className = "" }: NotepadDrawerProps) {
 
             <span
               aria-hidden="true"
-              className="mx-1 h-4 w-px bg-[var(--jf-border)]"
+              className="mx-0.5 h-4 w-px bg-[var(--jf-border)]"
             />
 
             <ToolbarButton
@@ -549,7 +549,7 @@ export function NotepadDrawer({ className = "" }: NotepadDrawerProps) {
 
             <span
               aria-hidden="true"
-              className="mx-1 h-4 w-px bg-[var(--jf-border)]"
+              className="mx-0.5 h-4 w-px bg-[var(--jf-border)]"
             />
 
             <ToolbarButton
@@ -574,7 +574,7 @@ export function NotepadDrawer({ className = "" }: NotepadDrawerProps) {
 
             <span
               aria-hidden="true"
-              className="mx-1 h-4 w-px bg-[var(--jf-border)]"
+              className="mx-0.5 h-4 w-px bg-[var(--jf-border)]"
             />
 
             <ToolbarButton

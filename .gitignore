@@ -26,5 +26,6 @@ rea/reports/bundle-deep-extract.json
 rea/reports/bundle-subsystems.txt
 rea/reports/dom-settings-extracted.txt
 rea/captures/screens/
+rea/captures/*/
 rea/captures/*.png
 rea/captures/*.html
