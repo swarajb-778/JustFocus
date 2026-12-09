@@ -209,6 +209,12 @@ export function SettingsAccountPanel() {
         const { data, error } = await supabase.auth.signUp({
           email: authEmail.trim(),
           password: authPassword,
+          options: {
+            emailRedirectTo:
+              typeof window !== "undefined"
+                ? `${window.location.origin}/auth/callback`
+                : undefined,
+          },
         });
         if (error) {
           setAuthError(error.message);

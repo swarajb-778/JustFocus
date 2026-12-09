@@ -17,6 +17,11 @@ import {
   useSettingsStore,
 } from "@/store/useSettingsStore";
 import { useAppStore } from "@/store/useAppStore";
+import {
+  getSupabaseBrowserClient,
+  isSupabaseConfigured,
+} from "@/lib/supabase/client";
+import { markOnboardingCompleted } from "@/features/onboarding";
 
 export interface UseJustFocusWiringOptions {
   onTogglePip?: () => void;
@@ -186,6 +191,77 @@ export function useJustFocusWiring(
       window.removeEventListener("justfocus:toggle-pip", handler);
     };
   }, [onTogglePip]);
+
+  // 9. Global Supabase Auth hydration, listener, and callback query-param toast
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    const params = new URLSearchParams(window.location.search);
+    const authStatusParam = params.get("auth");
+    const authErrorParam = params.get("auth_error");
+    if (authStatusParam || authErrorParam) {
+      if (authStatusParam === "confirmed") {
+        markOnboardingCompleted();
+        useAppStore
+          .getState()
+          .pushToast("Email verified — you're signed in!", { tone: "success" });
+      } else if (authErrorParam) {
+        useAppStore
+          .getState()
+          .pushToast(`Sign-in failed: ${authErrorParam}`, { tone: "error" });
+      }
+      params.delete("auth");
+      params.delete("auth_error");
+      const nextSearch = params.toString();
+      const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
+      window.history.replaceState(window.history.state, "", cleanUrl);
+    }
+
+    if (!isSupabaseConfigured()) return;
+    const supabase = getSupabaseBrowserClient();
+    if (!supabase) return;
+
+    let active = true;
+    const applyUser = (
+      user: {
+        id: string;
+        email?: string | null;
+        user_metadata?: Record<string, unknown>;
+      } | null
+    ) => {
+      if (!active) return;
+      if (user) {
+        markOnboardingCompleted();
+        useAppStore.getState().setAuthUser({
+          id: user.id,
+          email: user.email ?? "",
+          firstName:
+            (user.user_metadata?.first_name as string | undefined) ?? null,
+          lastName:
+            (user.user_metadata?.last_name as string | undefined) ?? null,
+          dashboardName:
+            (user.user_metadata?.dashboard_name as string | undefined) ?? null,
+        });
+      } else {
+        useAppStore.getState().setAuthUser(null, "anonymous");
+      }
+    };
+
+    void supabase.auth.getUser().then(({ data }) => {
+      applyUser(data.user ?? null);
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      applyUser(session?.user ?? null);
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
 
   return { activeFocusTask };
 }

@@ -1,0 +1,38 @@
+import { describe, expect, it } from "vitest";
+import { NextRequest } from "next/server";
+import { GET } from "../route";
+
+describe("GET /auth/callback", () => {
+  it("redirects safely to root when no code or token_hash is provided", async () => {
+    const req = new NextRequest("https://justfocus-three.vercel.app/auth/callback");
+    const res = await GET(req);
+    expect(res.status).toBe(307);
+    expect(res.headers.get("location")).toBe("https://justfocus-three.vercel.app/");
+  });
+
+  it("blocks open redirect attempts in the next query parameter", async () => {
+    const req = new NextRequest(
+      "https://justfocus-three.vercel.app/auth/callback?next=//evil.example/phish"
+    );
+    const res = await GET(req);
+    expect(res.headers.get("location")).toBe("https://justfocus-three.vercel.app/");
+  });
+
+  it("preserves safe relative next paths", async () => {
+    const req = new NextRequest(
+      "https://justfocus-three.vercel.app/auth/callback?next=/focus"
+    );
+    const res = await GET(req);
+    expect(res.headers.get("location")).toBe("https://justfocus-three.vercel.app/focus");
+  });
+
+  it("propagates auth provider error_description as auth_error query param", async () => {
+    const req = new NextRequest(
+      "https://justfocus-three.vercel.app/auth/callback?error=access_denied&error_description=Email+link+expired"
+    );
+    const res = await GET(req);
+    const location = new URL(res.headers.get("location") ?? "");
+    expect(location.pathname).toBe("/");
+    expect(location.searchParams.get("auth_error")).toBe("Email link expired");
+  });
+});

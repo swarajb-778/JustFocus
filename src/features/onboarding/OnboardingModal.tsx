@@ -53,6 +53,7 @@ export function OnboardingModal({
   const dialogRef = useRef<HTMLDialogElement | null>(null);
 
   const cloudConfigured = isSupabaseConfigured();
+  const authStatus = useAppStore((s) => s.auth.status);
   const setAuthUser = useAppStore((s) => s.setAuthUser);
   const pushToast = useAppStore((s) => s.pushToast);
   const dashboardName = useSettingsStore((s) => s.settings.extras.dashboardName);
@@ -72,10 +73,15 @@ export function OnboardingModal({
 
   useEffect(() => {
     if (openProp !== undefined || !autoShow) return;
+    if (authStatus === "authenticated") {
+      markOnboardingCompleted();
+      setInternalOpen(false);
+      return;
+    }
     if (!hasCompletedOnboarding()) {
       setInternalOpen(true);
     }
-  }, [openProp, autoShow]);
+  }, [openProp, autoShow, authStatus]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -139,13 +145,21 @@ export function OnboardingModal({
       provider: "google",
       options: {
         redirectTo:
-          typeof window !== "undefined" ? window.location.origin : undefined,
+          typeof window !== "undefined"
+            ? `${window.location.origin}/auth/callback`
+            : undefined,
       },
     });
     setSubmitting(false);
 
     if (oauthError) {
-      setError(oauthError.message);
+      if (oauthError.message.toLowerCase().includes("provider is not enabled")) {
+        setError(
+          "Google sign-in is not enabled in Supabase yet. Use Email sign-in or enable Google in Supabase → Authentication → Providers."
+        );
+      } else {
+        setError(oauthError.message);
+      }
     }
   };
 
@@ -177,7 +191,9 @@ export function OnboardingModal({
           cleanEmail,
           {
             redirectTo:
-              typeof window !== "undefined" ? window.location.origin : undefined,
+              typeof window !== "undefined"
+                ? `${window.location.origin}/auth/callback`
+                : undefined,
           }
         );
         if (resetErr) {
@@ -216,6 +232,10 @@ export function OnboardingModal({
           email: cleanEmail,
           password,
           options: {
+            emailRedirectTo:
+              typeof window !== "undefined"
+                ? `${window.location.origin}/auth/callback`
+                : undefined,
             data: localName.trim()
               ? { dashboard_name: localName.trim(), first_name: localName.trim() }
               : undefined,
@@ -225,18 +245,18 @@ export function OnboardingModal({
           setError(signUpErr.message);
           return;
         }
-        if (data.user) {
+        if (data.user && data.session) {
           setAuthUser({
             id: data.user.id,
             email: data.user.email ?? cleanEmail,
             dashboardName: localName.trim() || null,
           });
-        }
-        if (!data.session) {
-          setNotice("Account created! Check your email to confirm your address.");
-        } else {
           pushToast("Account created and signed in!", { tone: "success" });
           finishAndClose();
+        } else {
+          setNotice(
+            "Account created! Check your email inbox and click the confirmation link to sign in."
+          );
         }
       }
     } finally {
