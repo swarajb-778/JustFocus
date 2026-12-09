@@ -1,20 +1,24 @@
 -- ============================================================================
--- JustFocus — Supabase PostgreSQL Schema & Row-Level Security (RLS)
+-- JustFocus — Supabase PostgreSQL Schema, RLS, Storage & Realtime
 -- Clean-room full-stack replication of Flocus v2.6 (all features unlocked)
 --
--- Usage:
---   Run this file in the Supabase SQL Editor or via `supabase db push`.
---   When Supabase env vars are omitted, JustFocus automatically runs 100%
---   offline/local-first using localStorage + IndexedDB.
+-- Hardened per Supabase & Postgres Best Practices:
+--   - RLS enabled on every public table
+--   - Explicit TO authenticated / TO anon, authenticated clauses (no auth.role())
+--   - (select auth.uid()) initPlan caching on all policies
+--   - Immutable search_path = '' on all trigger functions
+--   - Storage bucket `custom-themes` with SELECT + INSERT + UPDATE + DELETE RLS
+--   - Realtime publication enabled for `public.rooms`
 -- ============================================================================
 
 -- Extensions
 create extension if not exists "pgcrypto";
 
--- Shared updated_at trigger helper
+-- Shared updated_at trigger helper (immutable search_path)
 create or replace function public.set_updated_at()
 returns trigger
 language plpgsql
+set search_path = ''
 as $$
 begin
   new.updated_at = now();
@@ -43,32 +47,35 @@ drop policy if exists "profiles_select_own" on public.profiles;
 create policy "profiles_select_own"
   on public.profiles
   for select
-  using (auth.uid() = id);
+  to authenticated
+  using ((select auth.uid()) = id);
 
 drop policy if exists "profiles_insert_own" on public.profiles;
 create policy "profiles_insert_own"
   on public.profiles
   for insert
-  with check (auth.uid() = id);
+  to authenticated
+  with check ((select auth.uid()) = id);
 
 drop policy if exists "profiles_update_own" on public.profiles;
 create policy "profiles_update_own"
   on public.profiles
   for update
-  using (auth.uid() = id)
-  with check (auth.uid() = id);
+  to authenticated
+  using ((select auth.uid()) = id)
+  with check ((select auth.uid()) = id);
 
 drop trigger if exists trg_profiles_updated_at on public.profiles;
 create trigger trg_profiles_updated_at
   before update on public.profiles
   for each row execute function public.set_updated_at();
 
--- Automatically provision a profile row on signup
+-- Automatically provision a profile row on signup (trigger-only SECURITY DEFINER)
 create or replace function public.handle_new_user()
 returns trigger
 language plpgsql
 security definer
-set search_path = public
+set search_path = ''
 as $$
 begin
   insert into public.profiles (id, email, first_name, dashboard_name)
@@ -82,6 +89,8 @@ begin
   return new;
 end;
 $$;
+
+revoke execute on function public.handle_new_user() from public, anon, authenticated;
 
 drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
@@ -104,20 +113,23 @@ drop policy if exists "user_settings_select_own" on public.user_settings;
 create policy "user_settings_select_own"
   on public.user_settings
   for select
-  using (auth.uid() = user_id);
+  to authenticated
+  using ((select auth.uid()) = user_id);
 
 drop policy if exists "user_settings_insert_own" on public.user_settings;
 create policy "user_settings_insert_own"
   on public.user_settings
   for insert
-  with check (auth.uid() = user_id);
+  to authenticated
+  with check ((select auth.uid()) = user_id);
 
 drop policy if exists "user_settings_update_own" on public.user_settings;
 create policy "user_settings_update_own"
   on public.user_settings
   for update
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
+  to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
 
 drop trigger if exists trg_user_settings_updated_at on public.user_settings;
 create trigger trg_user_settings_updated_at
@@ -155,29 +167,33 @@ drop policy if exists "tasks_select_own" on public.tasks;
 create policy "tasks_select_own"
   on public.tasks
   for select
-  using (auth.uid() = user_id);
+  to authenticated
+  using ((select auth.uid()) = user_id);
 
 drop policy if exists "tasks_insert_own" on public.tasks;
 create policy "tasks_insert_own"
   on public.tasks
   for insert
-  with check (auth.uid() = user_id);
+  to authenticated
+  with check ((select auth.uid()) = user_id);
 
 drop policy if exists "tasks_update_own" on public.tasks;
 create policy "tasks_update_own"
   on public.tasks
   for update
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
+  to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
 
 drop policy if exists "tasks_delete_own" on public.tasks;
 create policy "tasks_delete_own"
   on public.tasks
   for delete
-  using (auth.uid() = user_id);
+  to authenticated
+  using ((select auth.uid()) = user_id);
 
 -- ============================================================================
--- 4. FOCUS STATS (Timer completions, partial credit, task completions)
+-- 4. FOCUS STATS (Timer completions, partial credit upserts, task completions)
 -- ============================================================================
 create table if not exists public.focus_stats (
   id text primary key,
@@ -205,19 +221,30 @@ drop policy if exists "focus_stats_select_own" on public.focus_stats;
 create policy "focus_stats_select_own"
   on public.focus_stats
   for select
-  using (auth.uid() = user_id);
+  to authenticated
+  using ((select auth.uid()) = user_id);
 
 drop policy if exists "focus_stats_insert_own" on public.focus_stats;
 create policy "focus_stats_insert_own"
   on public.focus_stats
   for insert
-  with check (auth.uid() = user_id);
+  to authenticated
+  with check ((select auth.uid()) = user_id);
+
+drop policy if exists "focus_stats_update_own" on public.focus_stats;
+create policy "focus_stats_update_own"
+  on public.focus_stats
+  for update
+  to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
 
 drop policy if exists "focus_stats_delete_own" on public.focus_stats;
 create policy "focus_stats_delete_own"
   on public.focus_stats
   for delete
-  using (auth.uid() = user_id);
+  to authenticated
+  using ((select auth.uid()) = user_id);
 
 -- ============================================================================
 -- 5. FOCUS SESSIONS (Grouped multi-block sessions + post-session rating)
@@ -245,26 +272,30 @@ drop policy if exists "focus_sessions_select_own" on public.focus_sessions;
 create policy "focus_sessions_select_own"
   on public.focus_sessions
   for select
-  using (auth.uid() = user_id);
+  to authenticated
+  using ((select auth.uid()) = user_id);
 
 drop policy if exists "focus_sessions_insert_own" on public.focus_sessions;
 create policy "focus_sessions_insert_own"
   on public.focus_sessions
   for insert
-  with check (auth.uid() = user_id);
+  to authenticated
+  with check ((select auth.uid()) = user_id);
 
 drop policy if exists "focus_sessions_update_own" on public.focus_sessions;
 create policy "focus_sessions_update_own"
   on public.focus_sessions
   for update
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
+  to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
 
 drop policy if exists "focus_sessions_delete_own" on public.focus_sessions;
 create policy "focus_sessions_delete_own"
   on public.focus_sessions
   for delete
-  using (auth.uid() = user_id);
+  to authenticated
+  using ((select auth.uid()) = user_id);
 
 -- ============================================================================
 -- 6. STREAKS
@@ -283,20 +314,23 @@ drop policy if exists "streaks_select_own" on public.streaks;
 create policy "streaks_select_own"
   on public.streaks
   for select
-  using (auth.uid() = user_id);
+  to authenticated
+  using ((select auth.uid()) = user_id);
 
 drop policy if exists "streaks_insert_own" on public.streaks;
 create policy "streaks_insert_own"
   on public.streaks
   for insert
-  with check (auth.uid() = user_id);
+  to authenticated
+  with check ((select auth.uid()) = user_id);
 
 drop policy if exists "streaks_update_own" on public.streaks;
 create policy "streaks_update_own"
   on public.streaks
   for update
-  using (auth.uid() = user_id)
-  with check (auth.uid() = user_id);
+  to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
 
 drop trigger if exists trg_streaks_updated_at on public.streaks;
 create trigger trg_streaks_updated_at
@@ -328,26 +362,32 @@ drop policy if exists "presets_select_public" on public.presets;
 create policy "presets_select_public"
   on public.presets
   for select
+  to anon, authenticated
   using (true);
 
+-- Authenticated users can manage their own presets; guest creation routes
+-- through server-side Next.js API routes using service_role.
 drop policy if exists "presets_insert_owner" on public.presets;
 create policy "presets_insert_owner"
   on public.presets
   for insert
-  with check (auth.uid() = owner_id or owner_id is null);
+  to authenticated
+  with check ((select auth.uid()) = owner_id);
 
 drop policy if exists "presets_update_owner" on public.presets;
 create policy "presets_update_owner"
   on public.presets
   for update
-  using (auth.uid() = owner_id)
-  with check (auth.uid() = owner_id);
+  to authenticated
+  using ((select auth.uid()) = owner_id)
+  with check ((select auth.uid()) = owner_id);
 
 drop policy if exists "presets_delete_owner" on public.presets;
 create policy "presets_delete_owner"
   on public.presets
   for delete
-  using (auth.uid() = owner_id);
+  to authenticated
+  using ((select auth.uid()) = owner_id);
 
 drop trigger if exists trg_presets_updated_at on public.presets;
 create trigger trg_presets_updated_at
@@ -384,55 +424,133 @@ drop policy if exists "rooms_select_public" on public.rooms;
 create policy "rooms_select_public"
   on public.rooms
   for select
+  to anon, authenticated
   using (true);
 
 drop policy if exists "rooms_insert_host" on public.rooms;
 create policy "rooms_insert_host"
   on public.rooms
   for insert
-  with check (auth.uid() = host_id or host_id is null);
+  to authenticated
+  with check ((select auth.uid()) = host_id);
 
 drop policy if exists "rooms_update_host" on public.rooms;
 create policy "rooms_update_host"
   on public.rooms
   for update
-  using (auth.uid() = host_id)
-  with check (auth.uid() = host_id);
+  to authenticated
+  using ((select auth.uid()) = host_id)
+  with check ((select auth.uid()) = host_id);
 
 drop policy if exists "rooms_delete_host" on public.rooms;
 create policy "rooms_delete_host"
   on public.rooms
   for delete
-  using (auth.uid() = host_id);
+  to authenticated
+  using ((select auth.uid()) = host_id);
 
 drop trigger if exists trg_rooms_updated_at on public.rooms;
 create trigger trg_rooms_updated_at
   before update on public.rooms
   for each row execute function public.set_updated_at();
 
+-- Enable Supabase Realtime publication for shared rooms
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_publication_tables
+    where pubname = 'supabase_realtime'
+      and schemaname = 'public'
+      and tablename = 'rooms'
+  ) then
+    alter publication supabase_realtime add table public.rooms;
+  end if;
+end;
+$$;
+
 -- ============================================================================
--- 9. STORAGE BUCKET: custom-themes (Optional Cloud Wallpaper Uploads)
+-- 9. EXPLICIT DATA API GRANTS
 -- ============================================================================
--- Uncomment and run in Supabase SQL Editor if enabling cloud wallpaper sync:
---
--- insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
--- values (
---   'custom-themes',
---   'custom-themes',
---   false,
---   5242880, -- 5 MB max (matches client upload guard)
---   array['image/jpeg', 'image/png', 'image/webp', 'image/heic']
--- )
--- on conflict (id) do nothing;
---
--- create policy "custom_themes_select_own"
---   on storage.objects for select
---   using (bucket_id = 'custom-themes' and auth.uid()::text = (storage.foldername(name))[1]);
---
--- create policy "custom_themes_insert_own"
---   on storage.objects for insert
---   with check (bucket_id = 'custom-themes' and auth.uid()::text = (storage.foldername(name))[1]);
---
--- create policy "custom_themes_delete_own"
---   on storage.objects for delete
---   using (bucket_id = 'custom-themes' and auth.uid()::text = (storage.foldername(name))[1]);
+grant usage on schema public to anon, authenticated, service_role;
+
+grant select on public.presets, public.rooms to anon;
+
+grant select, insert, update, delete on
+  public.profiles,
+  public.user_settings,
+  public.tasks,
+  public.focus_stats,
+  public.focus_sessions,
+  public.streaks,
+  public.presets,
+  public.rooms
+to authenticated;
+
+grant all on
+  public.profiles,
+  public.user_settings,
+  public.tasks,
+  public.focus_stats,
+  public.focus_sessions,
+  public.streaks,
+  public.presets,
+  public.rooms
+to service_role;
+
+-- ============================================================================
+-- 10. STORAGE BUCKET: custom-themes (Cloud Wallpaper Uploads, 5 MB max)
+-- ============================================================================
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'custom-themes',
+  'custom-themes',
+  false,
+  5242880,
+  array['image/jpeg', 'image/png', 'image/webp', 'image/heic']
+)
+on conflict (id) do nothing;
+
+drop policy if exists "custom_themes_select_own" on storage.objects;
+create policy "custom_themes_select_own"
+  on storage.objects
+  for select
+  to authenticated
+  using (
+    bucket_id = 'custom-themes'
+    and (select auth.uid())::text = (storage.foldername(name))[1]
+  );
+
+drop policy if exists "custom_themes_insert_own" on storage.objects;
+create policy "custom_themes_insert_own"
+  on storage.objects
+  for insert
+  to authenticated
+  with check (
+    bucket_id = 'custom-themes'
+    and (select auth.uid())::text = (storage.foldername(name))[1]
+  );
+
+drop policy if exists "custom_themes_update_own" on storage.objects;
+create policy "custom_themes_update_own"
+  on storage.objects
+  for update
+  to authenticated
+  using (
+    bucket_id = 'custom-themes'
+    and (select auth.uid())::text = (storage.foldername(name))[1]
+  )
+  with check (
+    bucket_id = 'custom-themes'
+    and (select auth.uid())::text = (storage.foldername(name))[1]
+  );
+
+drop policy if exists "custom_themes_delete_own" on storage.objects;
+create policy "custom_themes_delete_own"
+  on storage.objects
+  for delete
+  to authenticated
+  using (
+    bucket_id = 'custom-themes'
+    and (select auth.uid())::text = (storage.foldername(name))[1]
+  );
