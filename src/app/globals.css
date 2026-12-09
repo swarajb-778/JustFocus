@@ -1,0 +1,257 @@
+/* ============================================================================
+ * JustFocus Global Stylesheet
+ * Explicit Cascade Layers + Tailwind CSS v4 + Modern Web Guidance Primitives
+ * ============================================================================ */
+
+@layer reset, base, theme, components, utilities;
+
+@import "tailwindcss";
+@import "../styles/tokens.css";
+
+/* ----------------------------------------------------------------------------
+ * Reset Layer (Targeted, zero-specificity :where() defaults — no `*` reset)
+ * ---------------------------------------------------------------------------- */
+@layer reset {
+  :where(html, body) {
+    margin: 0;
+    padding: 0;
+    min-block-size: 100%;
+  }
+
+  :where(button, input, select, textarea) {
+    font: inherit;
+    color: inherit;
+  }
+
+  :where(button) {
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+  }
+
+  :where(button:disabled) {
+    cursor: not-allowed;
+  }
+}
+
+/* ----------------------------------------------------------------------------
+ * Base Layer (Document foundations, accessibility focus rings, scrollbars)
+ * ---------------------------------------------------------------------------- */
+@layer base {
+  html {
+    background-color: var(--jf-bg-content);
+    color: var(--jf-fg);
+    font-family: var(--font-ui);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    accent-color: var(--jf-accent);
+  }
+
+  body {
+    min-block-size: 100dvh;
+    background-color: var(--jf-bg-content);
+    color: var(--jf-stage-fg);
+    overflow-x: clip;
+  }
+
+  /* High-contrast accessible focus indicator (keyboard-only via :focus-visible) */
+  :where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+    outline: 2px solid var(--jf-accent);
+    outline-offset: 2px;
+  }
+
+  /* Subtle dark-glass scrollbars */
+  :where(.jf-scroll) {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+  }
+
+  /* Native Modal Dialogs (Modern Web Guidance) */
+  dialog:modal {
+    overscroll-behavior: contain;
+    color: var(--jf-fg);
+    background-color: var(--jf-bg-card);
+    border: 1px solid var(--jf-border);
+    border-radius: var(--jf-radius-xl);
+    box-shadow: var(--jf-shadow-drawer);
+    padding: 0;
+    max-inline-size: min(92vw, 560px);
+    max-block-size: 90dvh;
+  }
+
+  dialog::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background-color: rgba(5, 5, 9, 0);
+    backdrop-filter: blur(6px);
+    transition-property: background-color, display, overlay;
+    transition-duration: var(--jf-duration-base);
+    transition-timing-function: var(--jf-ease-standard);
+    transition-behavior: allow-discrete;
+  }
+
+  dialog[open]::backdrop {
+    background-color: var(--jf-bg-overlay);
+
+    @starting-style {
+      background-color: rgba(5, 5, 9, 0);
+    }
+  }
+
+  dialog {
+    opacity: 0;
+    transition-property: opacity, transform, display, overlay;
+    transition-duration: var(--jf-duration-base);
+    transition-timing-function: var(--jf-ease-standard);
+    transition-behavior: allow-discrete;
+
+    @media (prefers-reduced-motion: no-preference) {
+      transform: scale(0.96);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition-duration: 100ms;
+    }
+  }
+
+  dialog[open] {
+    opacity: 1;
+
+    @starting-style {
+      opacity: 0;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      transform: scale(1);
+
+      @starting-style {
+        transform: scale(0.96);
+      }
+    }
+  }
+
+  /* Native Popovers with discrete top-layer transitions & progressive CSS anchoring */
+  [popover] {
+    opacity: 0;
+    color: var(--jf-fg);
+    background-color: var(--jf-bg-popover);
+    border: 1px solid var(--jf-border);
+    border-radius: var(--jf-radius-lg);
+    box-shadow: var(--jf-shadow-popover);
+    transition-property: opacity, transform, display, overlay;
+    transition-duration: var(--jf-duration-fast);
+    transition-timing-function: var(--jf-ease-standard);
+    transition-behavior: allow-discrete;
+
+    @media (prefers-reduced-motion: no-preference) {
+      transform: translateY(4px);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      transition-duration: 100ms;
+    }
+  }
+
+  [popover]:where(:popover-open, .\:popover-open) {
+    opacity: 1;
+
+    @starting-style {
+      opacity: 0;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      transform: translateY(0);
+
+      @starting-style {
+        transform: translateY(4px);
+      }
+    }
+  }
+
+  @supports not selector(:popover-open) {
+    [popover]:not(.\:popover-open) {
+      display: none;
+    }
+  }
+
+  @supports (position-area: block-end) {
+    [data-jf-popover][popover] {
+      inset: auto;
+      position-area: block-end span-inline-end;
+      position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+      margin-block-start: 8px;
+    }
+
+    [data-jf-popover="top"][popover] {
+      position-area: block-start span-inline-end;
+      margin-block-start: 0;
+      margin-block-end: 8px;
+    }
+  }
+}
+
+/* ----------------------------------------------------------------------------
+ * Components Layer (Glass Surfaces, Clear Mode, Viewport Scaling, Shell)
+ * ---------------------------------------------------------------------------- */
+@layer components {
+  :where(.jf-glass-pill) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    border-radius: var(--jf-radius-pill);
+    background-color: var(--jf-stage-glass);
+    border: 1px solid var(--jf-stage-border);
+    color: var(--jf-stage-fg);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    transition:
+      background-color var(--jf-duration-fast) var(--jf-ease-standard),
+      border-color var(--jf-duration-fast) var(--jf-ease-standard),
+      color var(--jf-duration-fast) var(--jf-ease-standard),
+      opacity var(--jf-duration-clear) var(--jf-ease-standard);
+  }
+
+  :where(.jf-glass-pill):hover:not(:disabled) {
+    background-color: var(--jf-stage-glass-hover);
+    border-color: var(--jf-border-hover);
+  }
+
+  :where(.jf-glass-panel) {
+    background-color: var(--jf-bg-drawer);
+    border: 1px solid var(--jf-border);
+    border-radius: var(--jf-radius-xl);
+    color: var(--jf-fg);
+    box-shadow: var(--jf-shadow-drawer);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+  }
+
+  /* Viewport auto-scaling wrapper (driven by useViewportScale --scale-factor) */
+  :where(.jf-stage-scalable) {
+    transform: scale(var(--scale-factor, 1));
+    transform-origin: center center;
+  }
+
+  /* Clear Mode 2.0 transitions: non-essential HUD fades cleanly after 3s idle */
+  :where([data-clear-fade]) {
+    transition: opacity var(--jf-duration-clear) var(--jf-ease-standard);
+
+    @media (prefers-reduced-motion: reduce) {
+      transition-duration: 150ms;
+    }
+  }
+
+  body[data-clear="on"] :where([data-clear-fade]),
+  [data-clear="on"] :where([data-clear-fade]) {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  body[data-clear="on"] :where([data-clear-keep="true"]),
+  [data-clear="on"] :where([data-clear-keep="true"]) {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
