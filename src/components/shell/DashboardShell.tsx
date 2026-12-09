@@ -459,12 +459,14 @@ export function DashboardShell({
               aria-label="JustFocus Home"
               className="group inline-flex items-center gap-2.5 rounded-xl px-1.5 py-1 text-left transition-opacity hover:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--jf-accent)]"
             >
-              <span
+              <img
+                src="/logo.svg"
+                alt=""
+                width={32}
+                height={32}
                 aria-hidden="true"
-                className="inline-flex size-8 items-center justify-center rounded-xl bg-[var(--jf-accent)] text-sm font-extrabold tracking-tight text-white shadow-lg shadow-[#7432ff]/35 transition-transform group-hover:scale-105"
-              >
-                JF
-              </span>
+                className="size-8 rounded-xl border border-white/15 object-cover shadow-lg shadow-black/40 transition-transform group-hover:scale-105"
+              />
               <span
                 className="text-lg font-bold tracking-tight"
                 style={{

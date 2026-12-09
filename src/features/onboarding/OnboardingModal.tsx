@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { ArrowRight, CheckCircle2, Info, Mail, Sparkles } from "lucide-react";
+import { ArrowRight, CheckCircle2, Info, Mail } from "lucide-react";
 import {
   getSupabaseBrowserClient,
   isSupabaseConfigured,
@@ -276,9 +276,13 @@ export function OnboardingModal({
       <div className="p-7">
         {/* Header */}
         <div className="text-center">
-          <span className="mx-auto inline-flex size-11 items-center justify-center rounded-2xl bg-[#7432ff]/22 text-[#c4b5fd]">
-            <Sparkles className="size-5" aria-hidden="true" />
-          </span>
+          <img
+            src="/logo.svg"
+            alt="JustFocus"
+            width={48}
+            height={48}
+            className="mx-auto size-12 rounded-2xl border border-white/15 object-cover shadow-lg shadow-black/45"
+          />
           <h1
             id={titleId}
             className="mt-4 text-2xl font-bold tracking-tight text-white"
