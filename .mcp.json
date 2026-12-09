@@ -8,6 +8,9 @@
       "env": {
         "PATH": "/Users/swarajbangar/.nvm/versions/node/v26.3.1/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
       }
+    },
+    "supabase": {
+      "serverUrl": "https://mcp.supabase.com/mcp?project_ref=byazqovtbmzjhrslwopj&features=docs%2Caccount%2Cdatabase%2Cdebugging%2Cdevelopment%2Cfunctions%2Cbranching%2Cfeedback%2Cnotebooks"
     }
   }
 }
