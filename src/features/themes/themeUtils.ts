@@ -353,7 +353,7 @@ function buildFlipResolved(flipId: FlipThemeId): ResolvedTheme {
 }
 
 export interface ResolveThemeOptions {
-  /** Apply Flip Clock / Flip Timer solid theme override when enabled (default true). */
+  /** Apply Flip Clock / Flip Timer solid backdrop override when explicitly requested (default false, preserving the selected background image/theme). */
   respectFlipOverride?: boolean;
   /** Apply `extras.randomTheme` session-stable randomizer when enabled (default true). */
   respectRandomizer?: boolean;
@@ -368,7 +368,7 @@ export function resolveEffectiveTheme(
   settings: AllSettings,
   options?: ResolveThemeOptions
 ): ResolvedTheme {
-  const respectFlipOverride = options?.respectFlipOverride ?? true;
+  const respectFlipOverride = options?.respectFlipOverride ?? false;
   const respectRandomizer = options?.respectRandomizer ?? true;
 
   // 1. Flip Clock / Flip Timer solid backdrop override (Home / Focus)

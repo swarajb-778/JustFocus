@@ -193,48 +193,61 @@ describe("JustFocus Wave 1A — Themes & WebGL Background Engine", () => {
   });
 
   // --------------------------------------------------------------------------
-  // 2. Flip Clock / Flip Timer Solid Theme Override
+  // 2. Flip Clock / Flip Timer Background Preservation & Opt-in Override
   // --------------------------------------------------------------------------
-  describe("Flip Clock / Flip Timer Override", () => {
-    it("overrides Home with custom|<flipClockTheme> when clock.useFlip is true", () => {
-      const settings = mergeWithDefaultSettings({
-        homeTheme: { homeTheme: "Thermal" },
+  describe("Flip Clock / Flip Timer Background Behavior", () => {
+    it("preserves the selected background image/theme when Flip Clock is active on Home or Focus", () => {
+      const homeSettings = mergeWithDefaultSettings({
+        homeTheme: { homeTheme: "LofiCafe" },
         clock: { useFlip: true, flipClockTheme: "sakura" },
-        extras: { randomTheme: "scenic" }, // Flip override wins over randomizer
       });
 
-      const home = resolveEffectiveTheme("home", settings);
-      expect(home.kind).toBe("flip");
-      expect(home.rawId).toBe("custom|sakura");
-      expect(home.isLight).toBe(true);
-      expect(home.overlayOpacity).toBe(0);
-    });
+      const home = resolveEffectiveTheme("home", homeSettings);
+      expect(home.kind).toBe("catalog");
+      expect(home.rawId).toBe("LofiCafe");
 
-    it("overrides Focus with custom|<flipTimerTheme> when useFlip or timerStyle === 'flip'", () => {
-      const byUseFlip = mergeWithDefaultSettings({
-        focusTheme: { focusTheme: "LofiCafe" },
-        pomodorotimer: { useFlip: true, flipTimerTheme: "sky" },
-      });
-      const r1 = resolveEffectiveTheme("focus", byUseFlip);
-      expect(r1.kind).toBe("flip");
-      expect(r1.rawId).toBe("custom|sky");
-      expect(r1.isLight).toBe(true);
-
-      const byTimerStyle = mergeWithDefaultSettings({
+      const focusSettings = mergeWithDefaultSettings({
         focusTheme: { focusTheme: "LofiCafe" },
         pomodorotimer: {
-          useFlip: false,
+          useFlip: true,
           timerStyle: "flip",
           flipTimerTheme: "black",
         },
       });
-      const r2 = resolveEffectiveTheme("focus", byTimerStyle);
-      expect(r2.kind).toBe("flip");
-      expect(r2.rawId).toBe("custom|black");
-      expect(r2.isLight).toBe(false);
+      const focus = resolveEffectiveTheme("focus", focusSettings);
+      expect(focus.kind).toBe("catalog");
+      expect(focus.rawId).toBe("LofiCafe");
     });
 
-    it("does NOT apply flip override on Ambient mode", () => {
+    it("supports opt-in solid flip override when respectFlipOverride is explicitly true", () => {
+      const settings = mergeWithDefaultSettings({
+        homeTheme: { homeTheme: "Thermal" },
+        focusTheme: { focusTheme: "LofiCafe" },
+        clock: { useFlip: true, flipClockTheme: "sakura" },
+        pomodorotimer: {
+          useFlip: false,
+          timerStyle: "flip",
+          flipTimerTheme: "sky",
+        },
+      });
+
+      const home = resolveEffectiveTheme("home", settings, {
+        respectFlipOverride: true,
+      });
+      expect(home.kind).toBe("flip");
+      expect(home.rawId).toBe("custom|sakura");
+      expect(home.isLight).toBe(true);
+      expect(home.overlayOpacity).toBe(0);
+
+      const focus = resolveEffectiveTheme("focus", settings, {
+        respectFlipOverride: true,
+      });
+      expect(focus.kind).toBe("flip");
+      expect(focus.rawId).toBe("custom|sky");
+      expect(focus.isLight).toBe(true);
+    });
+
+    it("does NOT apply flip override on Ambient mode even when respectFlipOverride is true", () => {
       const settings = mergeWithDefaultSettings({
         ambientTheme: { ambientTheme: "TotoForest" },
         clock: { useFlip: true, flipClockTheme: "white" },
@@ -245,7 +258,9 @@ describe("JustFocus Wave 1A — Themes & WebGL Background Engine", () => {
         },
       });
 
-      const ambient = resolveEffectiveTheme("ambient", settings);
+      const ambient = resolveEffectiveTheme("ambient", settings, {
+        respectFlipOverride: true,
+      });
       expect(ambient.kind).toBe("catalog");
       expect(ambient.rawId).toBe("TotoForest");
     });
@@ -480,11 +495,24 @@ describe("JustFocus Wave 1A — Themes & WebGL Background Engine", () => {
       });
       expect(document.documentElement.dataset.themeTone).toBe("dark");
 
-      // Flip clock light theme override flips tone back to light
+      // Enabling Flip Clock keeps the selected background image/theme intact
       act(() => {
+        useSettingsStore.getState().setModeTheme("home", "LofiCafe");
         useSettingsStore
           .getState()
           .updateGroup("clock", { useFlip: true, flipClockTheme: "sakura" });
+      });
+      expect(document.documentElement.dataset.themeTone).toBe("dark");
+      expect(
+        screen
+          .getByTestId("background-renderer")
+          .getAttribute("data-active-theme")
+      ).toBe("LofiCafe");
+      expect(container.querySelector("#bg-image img")).toBeTruthy();
+
+      // Explicit custom|<flipTheme> theme still renders solid light flip theme
+      act(() => {
+        useSettingsStore.getState().setModeTheme("home", "custom|sakura");
       });
       expect(document.documentElement.dataset.themeTone).toBe("light");
       expect(

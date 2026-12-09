@@ -58,7 +58,6 @@ import {
   filterThemesCatalog,
   formatBytes,
   getModeRawThemeId,
-  isFlipThemeOverrideActive,
   isHeicFile,
   resolveEffectiveTheme,
   validateCustomBackgroundFile,
@@ -356,11 +355,6 @@ export function SettingsThemesPanel({
         respectFlipOverride: false,
         respectRandomizer: false,
       }),
-    [selectedMode, effectiveSettings]
-  );
-
-  const activeFlipOverride = useMemo(
-    () => isFlipThemeOverrideActive(selectedMode, effectiveSettings),
     [selectedMode, effectiveSettings]
   );
 
@@ -915,12 +909,6 @@ export function SettingsThemesPanel({
           >
             {previewResolved.displayName}
           </span>
-
-          {activeFlipOverride && (
-            <span className="rounded-full border border-white/15 bg-black/60 px-2.5 py-1 text-[11px] font-medium text-white/85 backdrop-blur-md">
-              Flip theme active
-            </span>
-          )}
 
           {effectiveSettings.extras.randomTheme !== "disabled" && (
             <span className="rounded-full border border-[var(--jf-accent)]/50 bg-[var(--jf-accent)]/80 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-md">

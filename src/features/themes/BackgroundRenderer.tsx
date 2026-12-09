@@ -39,7 +39,7 @@ export function BackgroundRenderer({
     () =>
       resolveEffectiveTheme(activeMode, effectiveSettings, {
         explicitThemeId: themeIdOverride,
-        respectFlipOverride: !previewMode,
+        respectFlipOverride: false,
         respectRandomizer: !previewMode,
       }),
     [activeMode, effectiveSettings, themeIdOverride, previewMode]
