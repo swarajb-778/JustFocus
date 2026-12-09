@@ -255,3 +255,17 @@
     pointer-events: auto;
   }
 }
+
+/* Smooth cross-fade for progressive View Transitions on mode switching */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 240ms;
+  animation-timing-function: var(--jf-ease-standard);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 1ms;
+  }
+}

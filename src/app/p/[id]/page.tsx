@@ -6,5 +6,5 @@ interface PresetRouteProps {
 
 export default async function PresetSharePage({ params }: PresetRouteProps) {
   const { id } = await params;
-  return <DashboardShell initialMode="focus" presetId={id} />;
+  return <DashboardShell initialMode="focus" initialPresetId={id} />;
 }

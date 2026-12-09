@@ -115,3 +115,6 @@ export function installDialogClosedByPolyfill(): () => void {
     cleanups.clear();
   };
 }
+
+/** Alias matching Wave 3 shell integration naming convention. */
+export const installDialogLightDismissFallback = installDialogClosedByPolyfill;

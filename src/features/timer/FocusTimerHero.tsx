@@ -387,6 +387,7 @@ export function FocusTimerHero({
                 : "Start (Space)"
           }
           data-testid="timer-play-pause-btn"
+          data-tour-target="timer-start"
           className="inline-flex size-12 items-center justify-center rounded-xl border border-[var(--jf-stage-border)] bg-[var(--jf-stage-glass)] text-[var(--jf-stage-fg)] shadow-[var(--jf-shadow-card)] backdrop-blur-md transition-all hover:bg-[var(--jf-stage-glass-hover)] active:scale-95 disabled:opacity-50"
         >
           {isRunning ? (

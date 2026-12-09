@@ -41,10 +41,8 @@ export function HomeClockHero({
   const setSetting = useSettingsStore((s) => s.setSetting);
 
   const [liveNow, setLiveNow] = useState<Date>(() => nowOverride ?? new Date());
-  const [randomSeed] = useState<number>(() =>
-    typeof greetingIndex === "number"
-      ? greetingIndex
-      : Math.floor(Math.random() * 100)
+  const [randomSeed, setRandomSeed] = useState<number>(() =>
+    typeof greetingIndex === "number" ? greetingIndex : 0
   );
   const [isEditingName, setIsEditingName] = useState(false);
   const [draftName, setDraftName] = useState("");
@@ -53,6 +51,15 @@ export function HomeClockHero({
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const savedTimeoutRef = useRef<number | null>(null);
   const cancellingRef = useRef(false);
+
+  // Pick a randomized greeting once client-side after hydration when no fixed index is provided
+  useEffect(() => {
+    if (typeof greetingIndex === "number") {
+      setRandomSeed(greetingIndex);
+      return;
+    }
+    setRandomSeed(Math.floor(Math.random() * 100));
+  }, [greetingIndex]);
 
   // Live 1-second tick when no fixed `now` override is supplied
   useEffect(() => {
@@ -180,6 +187,7 @@ export function HomeClockHero({
           className="flex flex-col items-center gap-2"
         >
           <p
+            suppressHydrationWarning
             className="max-w-xl text-xl font-medium leading-snug sm:text-2xl"
             style={{
               color: "var(--jf-stage-fg)",
