@@ -16,49 +16,42 @@ import "./globals.css";
 
 const plusJakartaSans = Plus_Jakarta_Sans({
   subsets: ["latin"],
-  weight: ["300", "400", "500", "600", "700", "800"],
   variable: "--font-plus-jakarta-sans",
   display: "swap",
 });
 
 const inter = Inter({
   subsets: ["latin"],
-  weight: ["300", "400", "500", "600", "700"],
   variable: "--font-inter",
   display: "swap",
 });
 
 const nunito = Nunito({
   subsets: ["latin"],
-  weight: ["600", "700", "800"],
   variable: "--font-nunito",
   display: "swap",
 });
 
 const fredoka = Fredoka({
   subsets: ["latin"],
-  weight: ["500", "600", "700"],
   variable: "--font-fredoka",
   display: "swap",
 });
 
 const spaceGrotesk = Space_Grotesk({
   subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
   variable: "--font-space-grotesk",
   display: "swap",
 });
 
 const playfairDisplay = Playfair_Display({
   subsets: ["latin"],
-  weight: ["500", "600", "700"],
   variable: "--font-playfair-display",
   display: "swap",
 });
 
 const cormorantGaramond = Cormorant_Garamond({
   subsets: ["latin"],
-  weight: ["500", "600", "700"],
   variable: "--font-cormorant-garamond",
   display: "swap",
 });
@@ -72,21 +65,18 @@ const chakraPetch = Chakra_Petch({
 
 const syne = Syne({
   subsets: ["latin"],
-  weight: ["700", "800"],
   variable: "--font-syne",
   display: "swap",
 });
 
 const orbitron = Orbitron({
   subsets: ["latin"],
-  weight: ["600", "700", "800"],
   variable: "--font-orbitron",
   display: "swap",
 });
 
 const caveat = Caveat({
   subsets: ["latin"],
-  weight: ["600", "700"],
   variable: "--font-caveat",
   display: "swap",
 });
