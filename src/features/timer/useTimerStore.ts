@@ -21,10 +21,10 @@ import { useAppStore } from "@/store/useAppStore";
 import { justFocusDb, type JustFocusDb } from "@/db/indexedDb";
 import { holdTimerLock } from "@/hooks/useTabHeartbeat";
 import {
+  createResilientWorkerController,
   createTimerEngineCore,
   type TimerClockController,
   type TimerEngineMode,
-  type TimerWorkerCommand,
   type TimerWorkerEvent,
 } from "@/workers/time-worker";
 import {
@@ -157,26 +157,14 @@ function createClockController(
     process.env.NODE_ENV !== "test";
 
   if (canUseWebWorker) {
-    try {
-      const worker = new Worker(
-        new URL("../../workers/time-worker.ts", import.meta.url),
-        { type: "module" }
-      );
-      worker.onmessage = (event: MessageEvent<TimerWorkerEvent>) => {
-        if (event.data) {
-          onEvent(event.data);
-        }
-      };
-      worker.onerror = () => {
-        // Fallback if bundler/browser blocks module worker at runtime
-      };
-      return {
-        send: (command: TimerWorkerCommand) => worker.postMessage(command),
-        dispose: () => worker.terminate(),
-      };
-    } catch {
-      // Fall through to main-thread wall-clock fallback
-    }
+    return createResilientWorkerController(
+      onEvent,
+      () =>
+        new Worker(
+          new URL("../../workers/timer-worker.entry.ts", import.meta.url),
+          { type: "module" }
+        )
+    );
   }
 
   return createTimerEngineCore(onEvent);

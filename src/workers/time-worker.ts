@@ -280,27 +280,214 @@ export function createTimerEngineCore(
   return { send, dispose };
 }
 
-interface WorkerGlobalLike {
-  postMessage: (message: TimerWorkerEvent) => void;
-  onmessage: ((event: MessageEvent<TimerWorkerCommand>) => void) | null;
+export interface WorkerLike {
+  postMessage: (command: TimerWorkerCommand) => void;
+  terminate: () => void;
+  onmessage: ((event: MessageEvent<TimerWorkerEvent>) => void) | null;
+  onerror: ((event: ErrorEvent) => void) | null;
+  onmessageerror?: ((event: MessageEvent) => void) | null;
 }
 
-// Automatically wire up message handling ONLY when executing inside a Web Worker context
-// (not on the main window thread or in jsdom test imports).
-const isDedicatedWorkerScope =
-  typeof window === "undefined" &&
-  typeof self !== "undefined" &&
-  typeof (self as unknown as Partial<WorkerGlobalLike>).postMessage ===
-    "function";
+export const WORKER_LIVENESS_WATCHDOG_MS = 600;
 
-if (isDedicatedWorkerScope) {
-  const workerSelf = self as unknown as WorkerGlobalLike;
-  const engine = createTimerEngineCore((event) => {
-    workerSelf.postMessage(event);
-  });
-  workerSelf.onmessage = (event: MessageEvent<TimerWorkerCommand>) => {
-    if (event.data && typeof event.data.type === "string") {
-      engine.send(event.data);
+/**
+ * Wraps a browser Web Worker with automatic failover to the identical
+ * wall-clock `createTimerEngineCore` on the main thread if the worker fails to
+ * load (`onerror` / `onmessageerror`), throws on `postMessage`, or fails to
+ * respond within `watchdogMs` after a running command.
+ */
+export function createResilientWorkerController(
+  onEvent: (event: TimerWorkerEvent) => void,
+  createWorker: () => WorkerLike,
+  options?: {
+    watchdogMs?: number;
+    now?: () => number;
+    tickIntervalMs?: number;
+  }
+): TimerClockController {
+  const getNow = options?.now ?? (() => Date.now());
+  const watchdogMs = options?.watchdogMs ?? WORKER_LIVENESS_WATCHDOG_MS;
+
+  let worker: WorkerLike | null = null;
+  let fallback: TimerClockController | null = null;
+  let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
+  let workerAlive = false;
+  let disposed = false;
+
+  // Mirror state locally so failover replays exact wall-clock timing with 0ms loss
+  const mirror: WallClockState = {
+    mode: "countdown",
+    durationMs: 0,
+    baseElapsedMs: 0,
+    startedAtMs: null,
+    running: false,
+  };
+
+  const clearWatchdog = () => {
+    if (watchdogTimer !== null) {
+      clearTimeout(watchdogTimer);
+      watchdogTimer = null;
     }
   };
+
+  const terminateWorker = () => {
+    if (worker) {
+      try {
+        worker.onmessage = null;
+        worker.onerror = null;
+        if ("onmessageerror" in worker) {
+          worker.onmessageerror = null;
+        }
+        worker.terminate();
+      } catch {
+        // Ignore termination errors
+      }
+      worker = null;
+    }
+  };
+
+  const activateFallback = () => {
+    if (disposed || fallback) return;
+    clearWatchdog();
+    terminateWorker();
+    fallback = createTimerEngineCore(onEvent, {
+      now: getNow,
+      tickIntervalMs: options?.tickIntervalMs,
+    });
+    if (mirror.running || mirror.durationMs > 0 || mirror.baseElapsedMs > 0) {
+      fallback.send({
+        type: "sync",
+        mode: mirror.mode,
+        durationMs: mirror.durationMs,
+        elapsedMs: mirror.baseElapsedMs,
+        running: mirror.running,
+        anchorEpochMs: mirror.startedAtMs ?? undefined,
+      });
+    }
+  };
+
+  const armWatchdog = () => {
+    if (disposed || workerAlive || fallback) return;
+    clearWatchdog();
+    watchdogTimer = setTimeout(() => {
+      watchdogTimer = null;
+      if (!workerAlive && !disposed) {
+        activateFallback();
+      }
+    }, watchdogMs);
+  };
+
+  const updateMirror = (command: TimerWorkerCommand) => {
+    const now = getNow();
+    switch (command.type) {
+      case "start":
+        mirror.mode = command.mode;
+        mirror.durationMs = Math.max(0, command.durationMs);
+        mirror.baseElapsedMs = Math.max(0, command.elapsedMs ?? 0);
+        mirror.startedAtMs = command.startEpochMs ?? now;
+        mirror.running = true;
+        break;
+      case "pause": {
+        if (mirror.running) {
+          const snap = computeWallClockSnapshot(mirror, now);
+          mirror.baseElapsedMs = snap.elapsedMs;
+        }
+        mirror.startedAtMs = null;
+        mirror.running = false;
+        break;
+      }
+      case "resume":
+        if (!mirror.running) {
+          mirror.startedAtMs = command.startEpochMs ?? now;
+          mirror.running = true;
+        }
+        break;
+      case "reset":
+        mirror.durationMs = Math.max(0, command.durationMs);
+        mirror.baseElapsedMs = 0;
+        mirror.startedAtMs = null;
+        mirror.running = false;
+        break;
+      case "sync":
+        mirror.mode = command.mode;
+        mirror.durationMs = Math.max(0, command.durationMs);
+        mirror.baseElapsedMs = Math.max(0, command.elapsedMs);
+        mirror.running = command.running;
+        mirror.startedAtMs = command.running
+          ? (command.anchorEpochMs ?? now)
+          : null;
+        break;
+      case "stop":
+        mirror.running = false;
+        mirror.startedAtMs = null;
+        break;
+    }
+  };
+
+  try {
+    worker = createWorker();
+    worker.onmessage = (event: MessageEvent<TimerWorkerEvent>) => {
+      if (disposed || fallback) return;
+      if (event.data) {
+        workerAlive = true;
+        clearWatchdog();
+        onEvent(event.data);
+      }
+    };
+    worker.onerror = () => {
+      activateFallback();
+    };
+    if ("onmessageerror" in worker) {
+      worker.onmessageerror = () => {
+        activateFallback();
+      };
+    }
+  } catch {
+    activateFallback();
+  }
+
+  const send = (command: TimerWorkerCommand) => {
+    if (disposed) return;
+    updateMirror(command);
+
+    if (fallback) {
+      fallback.send(command);
+      return;
+    }
+
+    if (!worker) {
+      activateFallback();
+      return;
+    }
+
+    try {
+      worker.postMessage(command);
+    } catch {
+      activateFallback();
+      return;
+    }
+
+    const expectsTick =
+      command.type === "start" ||
+      command.type === "resume" ||
+      (command.type === "sync" && command.running);
+
+    if (expectsTick && !workerAlive) {
+      armWatchdog();
+    } else if (!mirror.running) {
+      clearWatchdog();
+    }
+  };
+
+  const dispose = () => {
+    disposed = true;
+    clearWatchdog();
+    terminateWorker();
+    if (fallback) {
+      fallback.dispose();
+      fallback = null;
+    }
+  };
+
+  return { send, dispose };
 }

@@ -4,8 +4,10 @@ import { useSettingsStore } from "@/store/useSettingsStore";
 import { useAppStore } from "@/store/useAppStore";
 import {
   computeWallClockSnapshot,
+  createResilientWorkerController,
   createTimerEngineCore,
   type TimerWorkerEvent,
+  type WorkerLike,
 } from "@/workers/time-worker";
 import {
   FIFTYTWO_BREAK_SECONDS,
@@ -504,6 +506,144 @@ describe("JustFocus Timer Engine, Modes, Partial Credit & Room Sync", () => {
       expect(await playAlertSound("sparkle", 0)).toBe(false);
       expect(startSpy).toHaveBeenCalled();
       expect(stopSpy).toHaveBeenCalled();
+    });
+  });
+
+  describe("Resilient Web Worker Controller (Silent/Error Fallback)", () => {
+    it("falls back automatically to wall-clock engine if a Web Worker never responds (empty/dead bundle)", () => {
+      let currentNow = 2_000_000;
+      const events: TimerWorkerEvent[] = [];
+      const terminate = vi.fn();
+      const postMessage = vi.fn();
+
+      const deadWorker: WorkerLike = {
+        postMessage,
+        terminate,
+        onmessage: null,
+        onerror: null,
+        onmessageerror: null,
+      };
+
+      const controller = createResilientWorkerController(
+        (ev) => events.push(ev),
+        () => deadWorker,
+        { watchdogMs: 600, now: () => currentNow, tickIntervalMs: 200 }
+      );
+
+      controller.send({
+        type: "start",
+        mode: "countdown",
+        durationMs: 10_000,
+        startEpochMs: currentNow,
+      });
+
+      expect(postMessage).toHaveBeenCalledTimes(1);
+      expect(events).toHaveLength(0);
+
+      // Watchdog triggers at 600ms -> terminates dead worker & replays exact startEpochMs
+      currentNow += 1_000;
+      vi.advanceTimersByTime(600);
+
+      expect(terminate).toHaveBeenCalledTimes(1);
+      expect(events.length).toBeGreaterThanOrEqual(1);
+      const tick = events[events.length - 1];
+      expect(tick.type).toBe("tick");
+      if (tick.type === "tick") {
+        expect(tick.elapsedMs).toBe(1_000);
+        expect(tick.remainingMs).toBe(9_000);
+      }
+
+      // Continues ticking to completion on fallback
+      currentNow += 9_500;
+      vi.advanceTimersByTime(200);
+      expect(events.some((ev) => ev.type === "complete")).toBe(true);
+      controller.dispose();
+    });
+
+    it("falls back immediately when a Web Worker emits onerror and preserves elapsed time", () => {
+      let currentNow = 3_000_000;
+      const events: TimerWorkerEvent[] = [];
+      const terminate = vi.fn();
+
+      const brokenWorker: WorkerLike = {
+        postMessage: vi.fn(),
+        terminate,
+        onmessage: null,
+        onerror: null,
+        onmessageerror: null,
+      };
+
+      const controller = createResilientWorkerController(
+        (ev) => events.push(ev),
+        () => brokenWorker,
+        { watchdogMs: 600, now: () => currentNow, tickIntervalMs: 200 }
+      );
+
+      controller.send({
+        type: "start",
+        mode: "stopwatch",
+        durationMs: 0,
+        elapsedMs: 5_000,
+        startEpochMs: currentNow,
+      });
+
+      currentNow += 2_000;
+      brokenWorker.onerror?.(new Event("error") as ErrorEvent);
+
+      expect(terminate).toHaveBeenCalledTimes(1);
+      const tick = events[events.length - 1];
+      expect(tick.type).toBe("tick");
+      if (tick.type === "tick") {
+        expect(tick.elapsedMs).toBe(7_000);
+      }
+      controller.dispose();
+    });
+
+    it("stays on the Web Worker without fallback when the worker emits healthy ticks", () => {
+      let currentNow = 4_000_000;
+      const events: TimerWorkerEvent[] = [];
+      const terminate = vi.fn();
+
+      const healthyWorker: WorkerLike = {
+        postMessage: vi.fn((cmd) => {
+          if (cmd.type === "start") {
+            healthyWorker.onmessage?.({
+              data: {
+                type: "tick",
+                remainingMs: cmd.durationMs,
+                elapsedMs: 0,
+                durationMs: cmd.durationMs,
+                timestamp: currentNow,
+              },
+            } as MessageEvent<TimerWorkerEvent>);
+          }
+        }),
+        terminate,
+        onmessage: null,
+        onerror: null,
+        onmessageerror: null,
+      };
+
+      const controller = createResilientWorkerController(
+        (ev) => events.push(ev),
+        () => healthyWorker,
+        { watchdogMs: 600, now: () => currentNow, tickIntervalMs: 200 }
+      );
+
+      controller.send({
+        type: "start",
+        mode: "countdown",
+        durationMs: 60_000,
+        startEpochMs: currentNow,
+      });
+
+      currentNow += 2_000;
+      vi.advanceTimersByTime(1_000);
+
+      expect(terminate).not.toHaveBeenCalled();
+      expect(events).toHaveLength(1);
+      controller.dispose();
+      expect(terminate).toHaveBeenCalledTimes(1);
     });
   });
 });
