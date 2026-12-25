@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CURATED_STATIONS } from "@/data/music";
 import { useAppStore } from "@/store/useAppStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
@@ -42,6 +42,7 @@ describe("Wave 1D — Music Player, 5 Platforms, Favorites Cap & Auto-Resume", (
 
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
   });
 
   describe("My Music Favorites Max-5 Cap & Multi-Platform Parsing", () => {
@@ -163,6 +164,71 @@ describe("Wave 1D — Music Player, 5 Platforms, Favorites Cap & Auto-Resume", (
         screen.getByRole("button", { name: /Remove Morning Study from favorites/i })
       );
       expect(useSettingsStore.getState().settings.music.favorites).toHaveLength(0);
+    });
+  });
+
+  describe("short links from SoundCloud's app", () => {
+    /** What SoundCloud's oEmbed service answers for a track. */
+    const answerFor = (target: string) =>
+      JSON.stringify({
+        title: "internet $tar by Atlantic Records",
+        html: `<iframe width="100%" height="400" scrolling="no" frameborder="no" allow="autoplay; encrypted-media" src="https://w.soundcloud.com/player/?visual=true&url=${encodeURIComponent(target)}&show_artwork=true"></iframe>`,
+      });
+    const load = (link: string) => {
+      render(<MyMusicTab />);
+      fireEvent.change(screen.getByLabelText(/Playlist or video link/i), {
+        target: { value: link },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /^Load$/i }));
+    };
+
+    it("play, and resume later without looking them up again", async () => {
+      const track = "https://api.soundcloud.com/tracks/2443391742";
+      const fetchMock = vi.fn(async (_url: string) => new Response(answerFor(track)));
+      vi.stubGlobal("fetch", fetchMock);
+      load("on.soundcloud.com/UVdJAq4KBuzU92WpEk");
+
+      const player = (await screen.findByTitle(/SoundCloud player/i)) as HTMLIFrameElement;
+      expect(new URL(player.src).searchParams.get("url")).toBe(track);
+      const asked = new URL(fetchMock.mock.calls[0][0]);
+      expect(asked.searchParams.get("url")).toBe(
+        "https://on.soundcloud.com/UVdJAq4KBuzU92WpEk"
+      );
+
+      useMusicStore.getState().resetRuntime();
+      expect(useMusicStore.getState().activeCustomEmbed?.embedUrl).toBe(player.src);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("don't replace what was chosen while they were looked up", async () => {
+      let answer: (response: Response) => void = () => {};
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() => new Promise<Response>((resolve) => (answer = resolve)))
+      );
+      load("https://on.soundcloud.com/UVdJAq4KBuzU92WpEk");
+      fireEvent.change(screen.getByLabelText(/Playlist or video link/i), {
+        target: { value: SAMPLE_URLS.apple },
+      });
+      fireEvent.click(screen.getByRole("button", { name: /^Load$/i }));
+
+      answer(new Response(answerFor("https://api.soundcloud.com/tracks/2443391742")));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(screen.getByTitle(/Apple Music player/i)).toBeTruthy();
+      expect(screen.queryByTitle(/SoundCloud player/i)).toBeNull();
+    });
+
+    it.each([
+      ["SoundCloud doesn't know", () => Promise.resolve(new Response("", { status: 404 }))],
+      ["can't be looked up offline", () => Promise.reject(new TypeError("Failed to fetch"))],
+      ["lead to another site", () => Promise.resolve(new Response(answerFor("https://evil.example/tracks/1")))],
+    ])("that %s are explained instead of played", async (_case, answer) => {
+      vi.stubGlobal("fetch", vi.fn(answer));
+      load("https://on.soundcloud.com/zzzzzzzzzz");
+      expect((await screen.findByRole("alert")).textContent).toMatch(
+        /full soundcloud\.com link/i
+      );
+      expect(screen.queryByTitle(/player/i)).toBeNull();
     });
   });
 

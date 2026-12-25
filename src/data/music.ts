@@ -100,6 +100,45 @@ function capitalize(str: string): string {
   return str.length > 0 ? str[0].toUpperCase() + str.slice(1) : str;
 }
 
+const LOOKUP_TIMEOUT_MS = 10_000;
+
+/** Links copied from an address bar often come without the scheme. */
+function toUrl(link: string): URL | null {
+  try {
+    return new URL(/^[a-z][a-z\d+.-]*:/i.test(link) ? link : `https://${link}`);
+  } catch {
+    return null;
+  }
+}
+
+/** Links shared from SoundCloud's app, which its own web player refuses. */
+export function isSoundCloudShortLink(link: string): boolean {
+  return toUrl(link.trim())?.hostname.toLowerCase() === 'on.soundcloud.com';
+}
+
+/**
+ * Asks SoundCloud's public oEmbed service what is behind a short link. Resolves to a
+ * link that `parseMusicEmbedUrl` accepts, or to `null` if it can't be found out.
+ */
+export async function expandSoundCloudShortLink(link: string): Promise<string | null> {
+  const query = new URLSearchParams({
+    format: 'json',
+    url: `https://on.soundcloud.com${toUrl(link.trim())?.pathname ?? ''}`,
+  });
+  try {
+    const response = await fetch(`https://soundcloud.com/oembed?${query}`, {
+      signal: AbortSignal.timeout(LOOKUP_TIMEOUT_MS),
+    });
+    if (!response.ok) return null;
+    const { html } = (await response.json()) as { html?: string };
+    const player = /src="([^"]+)"/.exec(html ?? '')?.[1];
+    const target = player ? new URL(player).searchParams.get('url') : null;
+    return target && parseMusicEmbedUrl(target)?.platform === 'soundcloud' ? target : null;
+  } catch {
+    return null; // Offline, or an answer that looks different than documented
+  }
+}
+
 /**
  * Parses a user-supplied music link or Spotify URI into a normalized, safe
  * iframe embed target across Spotify, YouTube / YouTube Music, Apple Music,
@@ -124,13 +163,8 @@ export function parseMusicEmbedUrl(input: string): ParsedMusicEmbed | null {
     };
   }
 
-  let parsedUrl: URL;
-  try {
-    // Links copied from an address bar often come without the scheme
-    parsedUrl = new URL(/^[a-z][a-z\d+.-]*:/i.test(raw) ? raw : `https://${raw}`);
-  } catch {
-    return null;
-  }
+  const parsedUrl = toUrl(raw);
+  if (!parsedUrl) return null;
 
   if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
     return null;
@@ -239,10 +273,16 @@ export function parseMusicEmbedUrl(input: string): ParsedMusicEmbed | null {
     };
   }
 
-  // 5. SoundCloud
-  if (host === 'soundcloud.com' || host === 'www.soundcloud.com' || host === 'm.soundcloud.com') {
+  // 5. SoundCloud (short links lead to an api.soundcloud.com address)
+  const isSoundCloudApi = host === 'api.soundcloud.com';
+  if (
+    host === 'soundcloud.com' ||
+    host === 'www.soundcloud.com' ||
+    host === 'm.soundcloud.com' ||
+    isSoundCloudApi
+  ) {
     if (pathname === '/' || pathname.length < 3) return null;
-    const cleanTarget = `https://soundcloud.com${pathname}`;
+    const cleanTarget = `https://${isSoundCloudApi ? host : 'soundcloud.com'}${pathname}`;
     const embedUrl =
       `https://w.soundcloud.com/player/?url=${encodeURIComponent(cleanTarget)}` +
       '&color=%237432ff&auto_play=false&hide_related=true&show_comments=false&show_user=true&show_reposts=false&show_teaser=false&visual=true';

@@ -26,7 +26,7 @@ import {
 import { useTimerStore } from "@/features/timer/useTimerStore";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { getErrorMessage } from "@/lib/supabase/rows";
-import { readJson } from "@/lib/storage";
+import { readJson, SYNC_META_KEY } from "@/lib/storage";
 import { useAppStore } from "@/store/useAppStore";
 import {
   DEFAULT_SETTINGS,
@@ -35,7 +35,6 @@ import {
   useSettingsStore,
 } from "@/store/useSettingsStore";
 import {
-  SYNC_META_KEY,
   applySettings,
   claimWorkspace,
   readSyncMeta,

@@ -294,7 +294,7 @@ function addRecordToDayMetrics(
       metrics.longBreak += duration;
       break;
     case "tasks":
-      metrics.tasks += duration > 0 ? duration : 1;
+      metrics.tasks += duration;
       break;
   }
 }
@@ -508,7 +508,7 @@ function buildHourlyTrend(
     } else if (BREAK_STAT_TYPES.has(record.type)) {
       bucket.breakSeconds += duration;
     } else if (record.type === "tasks") {
-      bucket.tasks += duration > 0 ? duration : 1;
+      bucket.tasks += duration;
     }
   }
 
@@ -668,7 +668,7 @@ function buildMonthlyTrend(
     } else if (BREAK_STAT_TYPES.has(record.type)) {
       bucket.breakSeconds += duration;
     } else if (record.type === "tasks") {
-      bucket.tasks += duration > 0 ? duration : 1;
+      bucket.tasks += duration;
     }
   }
 
@@ -759,7 +759,7 @@ export function aggregateStats(
     } else if (BREAK_STAT_TYPES.has(record.type)) {
       breakSeconds += duration;
     } else if (record.type === "tasks") {
-      tasksCompleted += duration > 0 ? duration : 1;
+      tasksCompleted += duration;
     }
   }
 

@@ -238,6 +238,19 @@ describe("Wave 2A — Streaks & 7-Timeframe Aggregation Engine", () => {
     expect(streaks.lastActiveDate).toBe("2026-12-09");
   });
 
+  it("leaves out a task that was unticked again", () => {
+    const records = [
+      makeRecord("done", fixedNow, "tasks", 1),
+      makeRecord("unticked", fixedNow, "tasks", 0),
+    ];
+    // Each of these builds its trend in a different way
+    for (const timeframe of ["today", "week", "1year"] as const) {
+      const { tasksCompleted, trendSeries } = aggregateStats(records, timeframe, fixedNow);
+      expect(tasksCompleted).toBe(1);
+      expect(trendSeries.reduce((sum, point) => sum + point.tasks, 0)).toBe(1);
+    }
+  });
+
   it("aggregates KPI totals, trend series granularities, and calendar buckets across all 7 timeframes", () => {
     const todayMorning = new Date(2026, 11, 9, 9, 15, 0);
     const todayAfternoon = new Date(2026, 11, 9, 14, 15, 0);

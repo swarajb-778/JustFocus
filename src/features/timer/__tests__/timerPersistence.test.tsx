@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createJustFocusDb, type JustFocusDb } from "@/db/indexedDb";
 import { useSessionStore } from "@/features/sessions/useSessionManager";
 import { HEARTBEAT_LOCK_NAME, TIMER_LOCK_PREFIX } from "@/hooks/useTabHeartbeat";
+import { SYNC_META_KEY } from "@/lib/storage";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import {
   TIMER_STORAGE_KEY,
@@ -19,8 +20,14 @@ const minutes = (count: number) => count * 60_000;
 let db: JustFocusDb;
 let locks: FakeLocks;
 
-/** Opens the app in a fresh tab; whatever is in storage survives. */
+/** Opens the app in a fresh tab; whatever all tabs share survives. */
 async function openTab() {
+  window.sessionStorage.clear();
+  await reloadTab();
+}
+
+/** Loads the page again in the same tab, which also keeps what is only its own. */
+async function reloadTab() {
   cleanup();
   const saved = window.localStorage.getItem(TIMER_STORAGE_KEY);
   timer().resetStoreForTest();
@@ -55,6 +62,7 @@ function savedRunningTimer(startedMinutesAgo: number, statId = "stat-1") {
 beforeEach(() => {
   vi.useFakeTimers();
   window.localStorage.clear();
+  window.sessionStorage.clear();
   useSettingsStore.getState().resetSettings();
   useSessionStore.getState().resetSessionStore();
   db = createJustFocusDb({ forceMemory: true });
@@ -205,6 +213,110 @@ describe("useTimerPersistence", () => {
     expect(readSavedTimer()).toMatchObject({
       activeStatId: "stat-1",
       isRunning: true,
+    });
+  });
+
+  describe("two tabs with different timers", () => {
+    /** Starts a timer here, lets it run, and has another tab save its own after that. */
+    async function runTimersInTwoTabs() {
+      await openTab();
+      act(() => timer().start());
+      useTimerStore.setState({ elapsedSec: 300, remainingSec: 1200 });
+      window.dispatchEvent(new Event("pagehide"));
+      const mine = timer().activeStatId!;
+      savedRunningTimer(10, "other");
+      return mine;
+    }
+
+    it("gives a reloaded tab its own timer back", async () => {
+      const mine = await runTimersInTwoTabs();
+      locks.holdFromAnotherTab(`${TIMER_LOCK_PREFIX}other`);
+      await reloadTab();
+      expect(timer()).toMatchObject({
+        activeStatId: mine,
+        isRunning: true,
+        elapsedSec: 300,
+      });
+    });
+
+    it("keeps its own timer when both tabs reload at the same moment", async () => {
+      await openTab();
+      act(() => timer().start());
+      window.dispatchEvent(new Event("pagehide"));
+      const mine = timer().activeStatId!;
+      cleanup();
+      timer().resetStoreForTest(); // the old page lets go of its lock...
+      const release = locks.holdFromAnotherTab(`${TIMER_LOCK_PREFIX}${mine}`); // ...a little late
+      await reloadTab();
+      locks.holdFromAnotherTab(`${TIMER_LOCK_PREFIX}other`);
+      savedRunningTimer(10, "other");
+      release();
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      expect(timer()).toMatchObject({ activeStatId: mine, isRunning: true });
+    });
+
+    it("lets a new tab continue the one that was saved last", async () => {
+      await runTimersInTwoTabs();
+      await openTab();
+      expect(timer()).toMatchObject({ activeStatId: "other", isRunning: true });
+    });
+
+    it("picks up its timer where another tab has left it meanwhile", async () => {
+      await openTab();
+      act(() => timer().start());
+      window.dispatchEvent(new Event("pagehide"));
+      const continued = {
+        ...readSavedTimer(),
+        elapsedSec: 1200,
+        isRunning: false,
+        savedAt: Date.now() + minutes(20),
+      };
+      window.localStorage.setItem(TIMER_STORAGE_KEY, JSON.stringify(continued));
+      await reloadTab();
+      expect(timer()).toMatchObject({ elapsedSec: 1200, isRunning: false });
+    });
+
+    it("does not repeat a timer that another tab has carried on since", async () => {
+      const mine = await runTimersInTwoTabs();
+      locks.holdFromAnotherTab(`${TIMER_LOCK_PREFIX}other`);
+      await db.putStat({
+        id: mine, date: "2026-12-25", timestamp: Date.now(),
+        duration: 1500, expected: 1500, type: "pomodoro",
+      });
+      await reloadTab();
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(timer().hasStartedSegment).toBe(false);
+    });
+  });
+
+  describe("a tab that slept while somebody signed in", () => {
+    const signIn = (ownerId: string) =>
+      window.localStorage.setItem(SYNC_META_KEY, JSON.stringify({ ownerId }));
+
+    async function focusAndSleep() {
+      await openTab();
+      act(() => timer().start());
+      useTimerStore.setState({ elapsedSec: 300, remainingSec: 1200 });
+      window.dispatchEvent(new Event("pagehide"));
+    }
+
+    it.each([
+      ["reloaded", reloadTab],
+      ["closed and replaced by a new one", openTab],
+    ])("never credits the previous person's timer to them when %s", async (_how, load) => {
+      signIn("anna");
+      await focusAndSleep();
+      signIn("ben");
+      await load();
+      expect(timer().hasStartedSegment).toBe(false);
+      expect(await db.getAllStats()).toEqual([]);
+    });
+
+    it("keeps a timer that was started before the first sign-in", async () => {
+      await focusAndSleep();
+      signIn("anna");
+      await reloadTab();
+      expect(timer()).toMatchObject({ isRunning: true, elapsedSec: 300 });
     });
   });
 

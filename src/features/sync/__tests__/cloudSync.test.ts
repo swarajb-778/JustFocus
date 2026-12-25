@@ -133,6 +133,34 @@ describe("cloud sync between two devices of one account", () => {
     expect(cloud.table("tasks").size).toBe(0);
   });
 
+  it("uncounts a task everywhere when it is unticked on the other device", async () => {
+    const laptop = await createDevice();
+    const phone = await createDevice();
+    const doneToday = async (m: Modules) =>
+      m.streaks.aggregateStats(await m.db.getAllStats()).tasksCompleted;
+    const toggleFirstTask = (m: Modules) => {
+      const [task] = m.tasks.getState().tasks;
+      m.tasks.getState().toggleComplete(task.ulid);
+    };
+
+    await laptop.use(async (m) => {
+      m.tasks.getState().addTask({ name: "Report" });
+      m.tasks.getState().addTask({ name: "Still to do, so no confetti" });
+      toggleFirstTask(m);
+      await vi.waitFor(async () => expect(await doneToday(m)).toBe(1));
+    });
+    await laptop.sync();
+    await phone.sync();
+    await phone.use(async (m) => {
+      expect(await doneToday(m)).toBe(1);
+      toggleFirstTask(m);
+      await vi.waitFor(async () => expect(await doneToday(m)).toBe(0));
+    });
+    await phone.sync();
+    await laptop.sync();
+    await laptop.use(async (m) => expect(await doneToday(m)).toBe(0));
+  });
+
   it("keeps edits typed while a sync is in flight", async () => {
     const laptop = await createDevice();
     const ulid = await laptop.use(

@@ -13,6 +13,7 @@ import {
   jsonError,
   readJsonBody,
 } from "@/app/api/_lib/http";
+import { refuseIfTooMany } from "@/app/api/_lib/creationLimit";
 import { createOwnerToken } from "@/app/api/_lib/ownerToken";
 import { PRESET_COLUMNS, toPresetResponse } from "@/app/api/_lib/presetRows";
 
@@ -36,12 +37,16 @@ export async function POST(request: Request) {
   const ownerToken = createOwnerToken("preset", id);
 
   const database = await getApiDatabase();
+  const userId = database ? await getSignedInUserId() : null;
+  const refusal = await refuseIfTooMany({ request, table: "presets", database, userId });
+  if (refusal) return refusal;
+
   if (database) {
     const { data, error } = await database.client
       .from("presets")
       .insert({
         id,
-        owner_id: await getSignedInUserId(),
+        owner_id: userId,
         name,
         groups,
         options,

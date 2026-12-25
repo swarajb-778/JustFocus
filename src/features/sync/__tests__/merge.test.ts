@@ -69,4 +69,24 @@ describe("diffStats", () => {
     expect(result.toUpdate.map((s) => s.id)).toEqual(["longer"]);
     expect(result.toPull.map((s) => s.id)).toEqual(["shorter", "cloud"]);
   });
+
+  it("goes by the latest change for tasks, because those can be unticked again", () => {
+    const tick = (timestamp: number, duration: number) => ({
+      id: "task-1",
+      date: "2026-12-25",
+      timestamp,
+      duration,
+      type: "tasks" as const,
+    });
+    const done = tick(1, 1);
+    const unticked = tick(2, 0);
+    const cloudWith = (row: typeof done) => new Map([[row.id, row]]);
+
+    expect(diffStats([unticked], cloudWith(done))).toEqual({
+      toInsert: [], toUpdate: [unticked], toPull: [],
+    });
+    expect(diffStats([done], cloudWith(unticked))).toEqual({
+      toInsert: [], toUpdate: [], toPull: [unticked],
+    });
+  });
 });

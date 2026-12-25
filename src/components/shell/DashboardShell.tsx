@@ -714,20 +714,21 @@ export function DashboardShell({
         {/* Bottom-Right Controls: StreakBadge + Mode Switcher + Settings + Fullscreen */}
         <div
           data-slot="bottom-right-controls"
-          className="relative flex items-center gap-2"
+          className="flex items-center gap-2"
         >
           {slots?.bottomRightControls ?? (
             <>
               <StreakBadge />
 
-              <div className="relative flex flex-col items-center">
+              {/* On narrow screens the bar has two rows, so the caption goes above the bar */}
+              <div className="flex flex-col items-center lg:relative">
                 {/* 5-second fading mode caption */}
                 {modeCaption && (
                   <span
                     role="status"
                     aria-live="polite"
                     data-testid="mode-switcher-caption"
-                    className="pointer-events-none absolute -top-8 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full border border-[var(--jf-stage-border)] bg-[var(--jf-bg-drawer)] px-2.5 py-0.5 text-[11px] font-medium text-white shadow-sm backdrop-blur-md transition-opacity duration-300"
+                    className="pointer-events-none absolute bottom-full left-1/2 mb-2 -translate-x-1/2 whitespace-nowrap rounded-full border border-[var(--jf-stage-border)] bg-[var(--jf-bg-drawer)] px-2.5 py-0.5 text-[11px] font-medium text-white shadow-sm backdrop-blur-md transition-opacity duration-300"
                   >
                     {modeCaption}
                   </span>

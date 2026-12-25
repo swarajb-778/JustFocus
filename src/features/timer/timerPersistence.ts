@@ -3,7 +3,7 @@
 import { useEffect } from "react";
 import { useSessionStore } from "@/features/sessions/useSessionManager";
 import { claimTimerLock } from "@/hooks/useTabHeartbeat";
-import { readJson } from "@/lib/storage";
+import { readDataOwner, readJson } from "@/lib/storage";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import {
   STOPWATCH_AWAY_LIMIT_SEC,
@@ -38,15 +38,27 @@ const WATCHED_FIELDS = [
 type SavedTimer = Pick<
   TimerStoreState,
   Exclude<(typeof WATCHED_FIELDS)[number], "roomControlled"> | "elapsedSec"
-> & { savedAt: number };
+> & {
+  savedAt: number;
+  /** Whose focus time this is; `null` before the first sign-in. */
+  ownerId: string | null;
+};
 
 /** The segment this tab last saved or took over; any other belongs to another tab. */
 let savedStatId: string | null = null;
 let restoring: Promise<void> | null = null;
 
-export function readSavedTimer(): SavedTimer | null {
-  const saved = readJson<Partial<SavedTimer>>(TIMER_STORAGE_KEY);
+/** One entry for all tabs: whichever timer was saved last is continued by a new tab. */
+const sharedStorage = (): Storage => window.localStorage;
+/** Survives a reload, but only this tab can see it. */
+const ownStorage = (): Storage => window.sessionStorage;
+
+export function readSavedTimer(getStorage = sharedStorage): SavedTimer | null {
+  const saved = readJson<Partial<SavedTimer>>(TIMER_STORAGE_KEY, getStorage);
+  // Another account may have signed in while the tab with this timer was asleep
+  const isSomeoneElses = saved?.ownerId && saved.ownerId !== readDataOwner();
   return saved &&
+    !isSomeoneElses &&
     Number.isFinite(saved.durationSec) &&
     Number.isFinite(saved.elapsedSec) &&
     Number.isFinite(saved.savedAt)
@@ -54,13 +66,13 @@ export function readSavedTimer(): SavedTimer | null {
     : null;
 }
 
-function writeSavedTimer(timer: SavedTimer | null): void {
+function writeSavedTimer(
+  timer: SavedTimer | null,
+  getStorage: () => Storage
+): void {
   try {
-    if (timer) {
-      window.localStorage.setItem(TIMER_STORAGE_KEY, JSON.stringify(timer));
-    } else {
-      window.localStorage.removeItem(TIMER_STORAGE_KEY);
-    }
+    if (timer) getStorage().setItem(TIMER_STORAGE_KEY, JSON.stringify(timer));
+    else getStorage().removeItem(TIMER_STORAGE_KEY);
   } catch {
     // Storage full or blocked: the timer still runs, it just won't survive a reload
   }
@@ -68,33 +80,33 @@ function writeSavedTimer(timer: SavedTimer | null): void {
 
 export function persistTimer(now = Date.now()): void {
   const state = useTimerStore.getState();
-  const isActive = state.hasStartedSegment && !state.roomControlled;
+  const timer: SavedTimer | null = state.roomControlled
+    ? null
+    : {
+        mode: state.mode,
+        phase: state.phase,
+        durationSec: state.durationSec,
+        elapsedSec: state.elapsedSec,
+        isRunning: state.isRunning,
+        hasStartedSegment: state.hasStartedSegment,
+        cycleCount: state.cycleCount,
+        activeStatId: state.activeStatId,
+        segmentStartedAt: state.segmentStartedAt,
+        creditedSecInSegment: state.creditedSecInSegment,
+        creditOffsetSec: state.creditOffsetSec,
+        savedAt: now,
+        ownerId: readDataOwner(),
+      };
+  writeSavedTimer(timer, ownStorage);
+
+  const isActive = timer?.hasStartedSegment ?? false;
   const saved = readSavedTimer();
-  // ponytail: one saved timer per browser. If two tabs run different timers, only
-  // the one saved last survives a reload; key the entry by stat ID if that matters.
   const belongsToOtherTab =
     saved?.hasStartedSegment && saved.activeStatId !== savedStatId;
   if (!isActive && belongsToOtherTab) return;
 
   savedStatId = isActive ? state.activeStatId : null;
-  writeSavedTimer(
-    state.roomControlled
-      ? null
-      : {
-          mode: state.mode,
-          phase: state.phase,
-          durationSec: state.durationSec,
-          elapsedSec: state.elapsedSec,
-          isRunning: state.isRunning,
-          hasStartedSegment: state.hasStartedSegment,
-          cycleCount: state.cycleCount,
-          activeStatId: state.activeStatId,
-          segmentStartedAt: state.segmentStartedAt,
-          creditedSecInSegment: state.creditedSecInSegment,
-          creditOffsetSec: state.creditOffsetSec,
-          savedAt: now,
-        }
-  );
+  writeSavedTimer(timer, sharedStorage);
 }
 
 /** Between segments only the position in the cycle is worth keeping, for a day. */
@@ -159,14 +171,53 @@ async function resumeSegment(saved: SavedTimer, now: number): Promise<void> {
   if (isAbandoned) announceAbandonedStopwatch(elapsedSec);
 }
 
+/** The user may have started something while this tab was waiting for a lock. */
+function isBusy(): boolean {
+  const { hasStartedSegment, roomControlled } = useTimerStore.getState();
+  return hasStartedSegment || roomControlled;
+}
+
+/** This tab's own timer as it is now, or `null` if another tab has finished it. */
+async function findLatestVersion(own: SavedTimer): Promise<SavedTimer | null> {
+  const shared = readSavedTimer();
+  if (shared?.activeStatId === own.activeStatId) {
+    return shared.savedAt > own.savedAt ? shared : own;
+  }
+  // While this tab was asleep, another one may have continued the timer to its end.
+  // The focus time credited to it is then ahead of what this tab last knew.
+  const { db } = useTimerStore.getState();
+  const credited = own.activeStatId ? await db.getStat(own.activeStatId) : null;
+  const knownSec = own.elapsedSec - own.creditOffsetSec;
+  return (credited?.duration ?? 0) > knownSec ? null : own;
+}
+
+/**
+ * After a reload: continues this tab's own timer, although another tab may have saved
+ * a different one since. Resolves to false when there is none, or no longer.
+ */
+async function takeOverOwnTimer(now: number): Promise<boolean> {
+  const own = readSavedTimer(ownStorage);
+  const statId = own?.hasStartedSegment ? own.activeStatId : null;
+  if (!own || !statId) return false;
+
+  const releaseLock = await claimTimerLock(statId);
+  if (!releaseLock) return false;
+
+  const latest = await findLatestVersion(own);
+  if (!latest || isBusy()) {
+    releaseLock();
+    return false;
+  }
+  savedStatId = statId;
+  adoptTimerLock(statId, releaseLock);
+  await resumeSegment(latest, now);
+  return true;
+}
+
 async function takeOverSavedTimer(now: number): Promise<void> {
   const saved = readSavedTimer();
   if (!saved) return;
 
-  const isBusy = () => {
-    const { hasStartedSegment, roomControlled } = useTimerStore.getState();
-    return hasStartedSegment || roomControlled;
-  };
   const statId = saved.hasStartedSegment ? saved.activeStatId : null;
   if (!statId) {
     const { mode } = useTimerStore.getState();
@@ -194,7 +245,9 @@ async function takeOverSavedTimer(now: number): Promise<void> {
 
 /** Picks up the timer of a reloaded, closed or discarded tab, once per page load. */
 export function restoreTimer(now = Date.now()): Promise<void> {
-  restoring ??= takeOverSavedTimer(now);
+  restoring ??= takeOverOwnTimer(now).then((isRestored) =>
+    isRestored ? undefined : takeOverSavedTimer(now)
+  );
   return restoring;
 }
 

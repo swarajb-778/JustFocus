@@ -34,6 +34,8 @@ export interface ActiveSessionState {
   breakSeconds: number;
   timersCompleted: number;
   tasksCompleted: number;
+  /** The tasks among those that can still be taken back, by unticking them. */
+  countedTasks?: string[];
 }
 
 function addLocalDays(ymd: string, deltaDays: number): string {
@@ -139,6 +141,7 @@ function readPersistedSession(): ActiveSessionState | null {
         breakSeconds: Number(parsed.breakSeconds) || 0,
         timersCompleted: Number(parsed.timersCompleted) || 0,
         tasksCompleted: Number(parsed.tasksCompleted) || 0,
+        countedTasks: Array.isArray(parsed.countedTasks) ? parsed.countedTasks : [],
       };
     }
   } catch {
@@ -196,7 +199,9 @@ export interface SessionStoreState {
   recordFocusProgress: (deltaSeconds: number, now?: number) => void;
   recordBreakProgress: (deltaSeconds: number, now?: number) => void;
   recordTimerCompleted: (now?: number) => void;
-  recordTaskCompleted: (now?: number) => void;
+  recordTaskCompleted: (now?: number, taskUlid?: string) => void;
+  /** Takes a task back out, unless it was ticked elsewhere or before this session. */
+  recordTaskReopened: (taskUlid: string) => void;
   touchActivity: (now?: number) => void;
   endSession: (
     reason?: "manual" | "idle",
@@ -291,13 +296,26 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
     set({ activeSession: updated });
   },
 
-  recordTaskCompleted: (now = Date.now()) => {
+  recordTaskCompleted: (now = Date.now(), taskUlid) => {
     const current = refreshSession();
     if (!current) return;
     const updated: ActiveSessionState = {
       ...current,
       tasksCompleted: current.tasksCompleted + 1,
+      countedTasks: [...(current.countedTasks ?? []), ...(taskUlid ? [taskUlid] : [])],
       lastActivityAt: now,
+    };
+    writePersistedSession(updated);
+    set({ activeSession: updated });
+  },
+
+  recordTaskReopened: (taskUlid) => {
+    const current = refreshSession();
+    if (!current?.countedTasks?.includes(taskUlid)) return;
+    const updated: ActiveSessionState = {
+      ...current,
+      tasksCompleted: current.tasksCompleted - 1,
+      countedTasks: current.countedTasks.filter((ulid) => ulid !== taskUlid),
     };
     writePersistedSession(updated);
     set({ activeSession: updated });

@@ -146,6 +146,22 @@ describe("JustFocus Sessions, 20-Min Idle Auto-End, Milestones & Review Modal", 
       });
     });
 
+    it("takes back only tasks that this session has counted itself", () => {
+      const store = useSessionStore.getState();
+      const doneTasks = () =>
+        useSessionStore.getState().activeSession?.tasksCompleted;
+      store.ensureSession(start);
+      store.recordTaskCompleted(start + 1, "report");
+      store.recordTaskCompleted(start + 2, "mail");
+      store.recordTaskReopened("ticked-on-the-phone");
+      expect(doneTasks()).toBe(2);
+
+      useSessionStore.setState({ activeSession: null }); // e.g. after a reload
+      store.recordTaskReopened("mail");
+      store.recordTaskReopened("mail");
+      expect(doneTasks()).toBe(1);
+    });
+
     it("keeps working from memory while storage is full", () => {
       const store = useSessionStore.getState();
       vi.spyOn(window.localStorage, "setItem").mockImplementation(() => {

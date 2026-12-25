@@ -11,3 +11,11 @@ export function readJson<T>(
     return null;
   }
 }
+
+/** Where the cloud sync remembers what it did last, and for whom. */
+export const SYNC_META_KEY = "justfocus_sync_v1";
+
+/** The account this browser's data belongs to, or `null` before the first sign-in. */
+export function readDataOwner(): string | null {
+  return readJson<{ ownerId: string | null }>(SYNC_META_KEY)?.ownerId ?? null;
+}

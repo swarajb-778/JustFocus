@@ -227,6 +227,17 @@ describe("JustFocus Clear Mode 2.0 (3,000ms Idle & Blocker Matrix)", () => {
       expect(onHidden).toHaveBeenCalledTimes(2);
     });
 
+    it("puts the hint away once a tap has brought the controls back", () => {
+      render(<ClearModeHarness />);
+      act(() => {
+        vi.advanceTimersByTime(CLEAR_MODE_IDLE_THRESHOLD_MS);
+      });
+      expect(screen.queryByTestId("clear-mode-first-hint")).not.toBeNull();
+
+      fireEvent.pointerDown(document.body);
+      expect(screen.queryByTestId("clear-mode-first-hint")).toBeNull();
+    });
+
     it("tells touch users to tap instead of using a mouse or keyboard", () => {
       vi.stubGlobal("matchMedia", (query: string) => ({
         matches: query === "(pointer: coarse)",
