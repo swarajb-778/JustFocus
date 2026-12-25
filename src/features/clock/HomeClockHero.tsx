@@ -8,7 +8,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { Check } from "lucide-react";
-import { getClockFont } from "@/data/fonts";
+import { fitClockText, getClockFont } from "@/data/fonts";
 import {
   useEffectiveSettings,
   useSettingsStore,
@@ -40,10 +40,9 @@ export function HomeClockHero({
   const effectiveSettings = useEffectiveSettings();
   const setSetting = useSettingsStore((s) => s.setSetting);
 
-  const [liveNow, setLiveNow] = useState<Date | null>(() => nowOverride ?? null);
-  const [randomSeed, setRandomSeed] = useState<number>(() =>
-    typeof greetingIndex === "number" ? greetingIndex : 0
-  );
+  // The shell draws this only in the browser, so the server can't disagree about either
+  const [liveNow, setLiveNow] = useState(() => new Date());
+  const [randomSeed] = useState(() => Math.floor(Math.random() * 100));
   const [isEditingName, setIsEditingName] = useState(false);
   const [draftName, setDraftName] = useState("");
   const [showSavedNotice, setShowSavedNotice] = useState(false);
@@ -52,19 +51,9 @@ export function HomeClockHero({
   const savedTimeoutRef = useRef<number | null>(null);
   const cancellingRef = useRef(false);
 
-  // Pick a randomized greeting once client-side after hydration when no fixed index is provided
-  useEffect(() => {
-    if (typeof greetingIndex === "number") {
-      setRandomSeed(greetingIndex);
-      return;
-    }
-    setRandomSeed(Math.floor(Math.random() * 100));
-  }, [greetingIndex]);
-
-  // Live 1-second tick when no fixed `now` override is supplied (starts after hydration)
+  // Live 1-second tick when no fixed `now` override is supplied
   useEffect(() => {
     if (nowOverride) return undefined;
-    setLiveNow(new Date());
     const interval = window.setInterval(() => {
       setLiveNow(new Date());
     }, 1000);
@@ -97,43 +86,29 @@ export function HomeClockHero({
 
   const timeParts = useMemo(
     () =>
-      currentNow
-        ? formatClockParts(
-            currentNow,
-            clockSettings.clockStyle,
-            clockSettings.showSeconds
-          )
-        : {
-            hours: "--",
-            hoursPadded: "--",
-            minutes: "--",
-            seconds: "--",
-            period: null,
-            formatted: clockSettings.showSeconds ? "--:--:--" : "--:--",
-          },
+      formatClockParts(
+        currentNow,
+        clockSettings.clockStyle,
+        clockSettings.showSeconds
+      ),
     [currentNow, clockSettings.clockStyle, clockSettings.showSeconds]
   );
 
-  const greetingBucket = currentNow
-    ? resolveGreetingBucket(
-        currentNow.getHours(),
-        clockSettings.showDynamicGreetings
-      )
-    : "generic";
+  const greetingBucket = resolveGreetingBucket(
+    currentNow.getHours(),
+    clockSettings.showDynamicGreetings
+  );
 
   const greetingTemplate = useMemo(
     () =>
-      currentNow
-        ? selectGreetingTemplate(
-            currentNow.getHours(),
-            clockSettings.showDynamicGreetings,
-            greetingIndex ?? randomSeed
-          )
-        : selectGreetingTemplate(12, false, 0),
+      selectGreetingTemplate(
+        currentNow.getHours(),
+        clockSettings.showDynamicGreetings,
+        greetingIndex ?? randomSeed
+      ),
     // Keep greeting stable within the same bucket/mode so it never flickers on every tick
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
-      currentNow !== null,
       greetingBucket,
       clockSettings.showDynamicGreetings,
       greetingIndex,
@@ -313,7 +288,7 @@ export function HomeClockHero({
           data-testid="home-clock-time"
           data-clock-font={fontConfig.id}
           data-clock-scale={clockSettings.clockScale}
-          dateTime={currentNow ? currentNow.toISOString() : undefined}
+          dateTime={currentNow.toISOString()}
           suppressHydrationWarning
           className="select-none transition-[font-size] duration-200"
           style={{
@@ -326,7 +301,12 @@ export function HomeClockHero({
             fontVariantNumeric: fontConfig.tabularNums
               ? "tabular-nums"
               : "normal",
-            fontSize: getClockFontSizeCss(clockSettings.clockScale),
+            // Two digits for the hour, so that the size stays the same at ten o'clock
+            fontSize: fitClockText(
+              getClockFontSizeCss(clockSettings.clockScale),
+              clockSettings.showSeconds ? "00:00:00" : "00:00",
+              fontConfig
+            ),
           }}
         >
           {timeParts.formatted}

@@ -129,6 +129,10 @@ export function FlipClockDigits({
   // Clamp fluidly so huge scales remain responsive on narrow screens
   const targetPx = Math.round(basePx * Math.min(1.55, 0.8 + clampedScale * 0.28));
 
+  // A card is 1.55em wide and the gap after it 0.35em; phones have no room for three
+  // full-size ones, which a timer of an hour or more needs
+  const rowShare = (94 / (groups.length * 1.9 - 0.35)).toFixed(2);
+
   const themeVars = {
     "--fc-bg": palette.bg,
     "--fc-card-bg": palette.cardBg,
@@ -136,9 +140,9 @@ export function FlipClockDigits({
     "--fc-text": palette.text,
     "--fc-divider": palette.divider,
     "--fc-accent": palette.accent,
-    fontSize: `clamp(${Math.round(targetPx * 0.56)}px, ${Math.round(
+    fontSize: `min(clamp(${Math.round(targetPx * 0.56)}px, ${Math.round(
       targetPx * 0.11
-    )}vw, ${targetPx}px)`,
+    )}vw, ${targetPx}px), ${rowShare}cqi)`,
   } as CSSProperties;
 
   return (

@@ -48,9 +48,13 @@
     accent-color: var(--jf-accent);
   }
 
+  /* No black flash before a light theme; the page head knows the tone in time */
+  html[data-theme-tone="light"] {
+    background-color: #fff;
+  }
+
   body {
     min-block-size: 100dvh;
-    background-color: var(--jf-bg-content);
     color: var(--jf-stage-fg);
     overflow-x: clip;
   }

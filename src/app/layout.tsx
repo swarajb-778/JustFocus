@@ -12,6 +12,7 @@ import {
   Space_Grotesk,
   Syne,
 } from "next/font/google";
+import { FIRST_PAINT_SCRIPT } from "@/features/themes/firstPaint";
 import "./globals.css";
 
 const plusJakartaSans = Plus_Jakarta_Sans({
@@ -118,6 +119,9 @@ export default function RootLayout({
       data-theme-tone="dark"
       suppressHydrationWarning
     >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: FIRST_PAINT_SCRIPT }} />
+      </head>
       <body className="antialiased selection:bg-[#7432ff]/40 selection:text-white">
         {children}
       </body>

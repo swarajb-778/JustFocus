@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DashboardShell } from "@/components/shell/DashboardShell";
 import { useAppStore } from "@/store/useAppStore";
@@ -54,6 +55,15 @@ describe("DashboardShell — Full Wave 3 Integration", () => {
 
   afterEach(() => {
     cleanup();
+  });
+
+  it("draws the clock only once the saved style and name are known", () => {
+    const fromServer = renderToString(<DashboardShell initialMode="home" />);
+    expect(fromServer).toContain("dock-tasks-btn");
+    expect(fromServer).not.toContain("home-clock-hero");
+
+    render(<DashboardShell initialMode="home" />);
+    expect(screen.getByTestId("home-clock-hero")).toBeTruthy();
   });
 
   it("renders Home, switches smoothly across Focus and Ambient via history.replaceState, and flashes mode caption", () => {

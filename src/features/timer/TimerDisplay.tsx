@@ -9,7 +9,7 @@ import type {
   TallyId,
   TimerStyle,
 } from "@/types";
-import { getClockFont } from "@/data/fonts";
+import { fitClockText, getClockFont } from "@/data/fonts";
 import { getTallyById, getTallySymbolsForCycle } from "@/data/tallies";
 import {
   POMODORO_CYCLE_LENGTH,
@@ -235,9 +235,13 @@ export function TimerDisplay({
           aria-label={`Timer ${formatted}`}
           style={{
             ...typographyStyle,
-            fontSize: `clamp(${Math.round(defaultFontPx * 0.6)}px, ${Math.round(
-              defaultFontPx * 0.12
-            )}vw, ${defaultFontPx}px)`,
+            fontSize: fitClockText(
+              `clamp(${Math.round(defaultFontPx * 0.6)}px, ${Math.round(
+                defaultFontPx * 0.12
+              )}vw, ${defaultFontPx}px)`,
+              formatted,
+              fontConfig
+            ),
           }}
           className="select-none tracking-tight"
         >

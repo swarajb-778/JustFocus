@@ -513,6 +513,8 @@ export interface ClockFontConfig {
   letterSpacing: string;
   lineHeight: number;
   tabularNums: boolean;
+  /** Width of the widest digit in `em`, measured in the browser. */
+  digitWidth: number;
 }
 
 export interface ClockSizeOption {

@@ -25,6 +25,7 @@ export const CLOCK_FONTS: readonly ClockFontConfig[] = [
     letterSpacing: '-0.03em',
     lineHeight: 1.05,
     tabularNums: true,
+    digitWidth: 0.57,
   },
   {
     id: 'Default Thin',
@@ -36,6 +37,7 @@ export const CLOCK_FONTS: readonly ClockFontConfig[] = [
     letterSpacing: '-0.02em',
     lineHeight: 1.05,
     tabularNums: true,
+    digitWidth: 0.58,
   },
   {
     id: 'Soft',
@@ -46,6 +48,7 @@ export const CLOCK_FONTS: readonly ClockFontConfig[] = [
     letterSpacing: '-0.01em',
     lineHeight: 1.06,
     tabularNums: true,
+    digitWidth: 0.59,
   },
   {
     id: 'Bubble',
@@ -56,6 +59,7 @@ export const CLOCK_FONTS: readonly ClockFontConfig[] = [
     letterSpacing: '0.01em',
     lineHeight: 1.06,
     tabularNums: true,
+    digitWidth: 0.59,
   },
   {
     id: 'Minimal Light',
@@ -67,6 +71,7 @@ export const CLOCK_FONTS: readonly ClockFontConfig[] = [
     letterSpacing: '-0.025em',
     lineHeight: 1.05,
     tabularNums: true,
+    digitWidth: 0.62,
   },
   {
     id: 'Minimal',
@@ -78,6 +83,7 @@ export const CLOCK_FONTS: readonly ClockFontConfig[] = [
     letterSpacing: '-0.03em',
     lineHeight: 1.04,
     tabularNums: true,
+    digitWidth: 0.59,
   },
   {
     id: 'Serif',
@@ -89,6 +95,7 @@ export const CLOCK_FONTS: readonly ClockFontConfig[] = [
     letterSpacing: '-0.01em',
     lineHeight: 1.06,
     tabularNums: true,
+    digitWidth: 0.62,
   },
   {
     id: 'Serif Condensed',
@@ -100,6 +107,7 @@ export const CLOCK_FONTS: readonly ClockFontConfig[] = [
     letterSpacing: '0.01em',
     lineHeight: 1.04,
     tabularNums: true,
+    digitWidth: 0.5,
   },
   {
     id: 'Sporty',
@@ -111,6 +119,7 @@ export const CLOCK_FONTS: readonly ClockFontConfig[] = [
     letterSpacing: '0.03em',
     lineHeight: 1.05,
     tabularNums: true,
+    digitWidth: 0.67,
   },
   {
     id: 'Heavy Wide',
@@ -121,6 +130,7 @@ export const CLOCK_FONTS: readonly ClockFontConfig[] = [
     letterSpacing: '-0.02em',
     lineHeight: 1.02,
     tabularNums: true,
+    digitWidth: 1.04,
   },
   {
     id: 'Digital',
@@ -131,6 +141,7 @@ export const CLOCK_FONTS: readonly ClockFontConfig[] = [
     letterSpacing: '0.06em',
     lineHeight: 1.08,
     tabularNums: true,
+    digitWidth: 0.89,
   },
   {
     id: 'Handwritten',
@@ -141,6 +152,7 @@ export const CLOCK_FONTS: readonly ClockFontConfig[] = [
     letterSpacing: '0.02em',
     lineHeight: 1.02,
     tabularNums: false,
+    digitWidth: 0.49,
   },
 ] as const;
 
@@ -164,4 +176,20 @@ export const CLOCK_SIZE_OPTIONS: readonly ClockSizeOption[] = [
 
 export function getClockFont(id: string): ClockFontConfig {
   return CLOCK_FONTS_BY_ID[id as ClockFontId] ?? CLOCK_FONTS[0];
+}
+
+/** No clock font has a wider colon than this. */
+const COLON_WIDTH = 0.35;
+/** In percent; the rest of the row stays free at both sides. */
+const MAX_ROW_SHARE = 94;
+
+/** Keeps `size` unless the text would be too wide for its row then, as on phones. */
+export function fitClockText(
+  size: string,
+  text: string,
+  { digitWidth }: ClockFontConfig,
+): string {
+  const colons = text.split(':').length - 1;
+  const width = (text.length - colons) * digitWidth + colons * COLON_WIDTH;
+  return `min(${size}, ${(MAX_ROW_SHARE / width).toFixed(2)}cqi)`;
 }
