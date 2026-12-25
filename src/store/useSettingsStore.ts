@@ -191,8 +191,16 @@ export function computeEffectiveSettings(
     pomodorotimer: overlay.pomodorotimer
       ? { ...saved.pomodorotimer, ...overlay.pomodorotimer }
       : saved.pomodorotimer,
-    themes: overlay.themes
-      ? { ...saved.themes, ...overlay.themes }
+    // Shared videos are added to the user's library, never replacing it
+    themes: overlay.themes?.videos
+      ? {
+          videos: [
+            ...saved.themes.videos,
+            ...overlay.themes.videos.filter(
+              (shared) => !saved.themes.videos.some((own) => own.videoId === shared.videoId)
+            ),
+          ],
+        }
       : saved.themes,
     customBackgrounds: overlay.customBackgrounds
       ? { ...saved.customBackgrounds, ...overlay.customBackgrounds }
@@ -231,13 +239,26 @@ export function extractShareGroups(
   for (const group of groups) {
     switch (group) {
       case "theme": {
-        overlay.homeTheme = { ...settings.homeTheme };
-        overlay.focusTheme = { ...settings.focusTheme };
-        overlay.ambientTheme = { ...settings.ambientTheme };
-        overlay.appearance = { ...settings.appearance };
-        if (settings.themes.videos.length > 0) {
-          overlay.themes = { videos: [...settings.themes.videos] };
+        const { homeTheme, focusTheme, ambientTheme } = settings;
+        // Uploaded wallpapers are private and can't be opened by anyone else
+        const isShareable = (themeId: string) => !themeId.startsWith("upload|");
+        if (isShareable(homeTheme.homeTheme)) overlay.homeTheme = { ...homeTheme };
+        if (isShareable(focusTheme.focusTheme)) {
+          overlay.focusTheme = { ...focusTheme };
         }
+        if (isShareable(ambientTheme.ambientTheme)) {
+          overlay.ambientTheme = { ...ambientTheme };
+        }
+        overlay.appearance = { ...settings.appearance };
+        const usedThemes = [
+          homeTheme.homeTheme,
+          focusTheme.focusTheme,
+          ambientTheme.ambientTheme,
+        ];
+        const videos = settings.themes.videos.filter((video) =>
+          usedThemes.includes(`youtube|${video.videoId}`)
+        );
+        if (videos.length > 0) overlay.themes = { videos };
         break;
       }
       case "timer": {

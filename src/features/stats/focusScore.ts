@@ -259,6 +259,11 @@ function getRecordDateString(record: FocusStatRecord): string {
   return toLocalDateString(new Date(record.timestamp));
 }
 
+/** Partial credit keeps its seconds but is not a finished timer. */
+function countsAsTimer(record: FocusStatRecord): boolean {
+  return !record.expected || record.duration >= record.expected;
+}
+
 function addRecordToDayMetrics(
   metrics: DayFocusMetrics,
   record: FocusStatRecord
@@ -268,19 +273,19 @@ function addRecordToDayMetrics(
   switch (record.type) {
     case "pomodoro":
       metrics.pomodoro += duration;
-      metrics.sessions += 1;
+      metrics.sessions += countsAsTimer(record) ? 1 : 0;
       break;
     case "countdown":
       metrics.countdown += duration;
-      metrics.sessions += 1;
+      metrics.sessions += countsAsTimer(record) ? 1 : 0;
       break;
     case "stopwatch":
       metrics.stopwatch += duration;
-      metrics.sessions += 1;
+      metrics.sessions += countsAsTimer(record) ? 1 : 0;
       break;
     case "taskEta":
       metrics.taskEta += duration;
-      metrics.sessions += 1;
+      metrics.sessions += countsAsTimer(record) ? 1 : 0;
       break;
     case "shortBreak":
       metrics.shortBreak += duration;
@@ -499,7 +504,7 @@ function buildHourlyTrend(
     const duration = Math.max(0, Number(record.duration) || 0);
     if (FOCUS_STAT_TYPES.has(record.type)) {
       bucket.focusSeconds += duration;
-      bucket.timers += 1;
+      bucket.timers += countsAsTimer(record) ? 1 : 0;
     } else if (BREAK_STAT_TYPES.has(record.type)) {
       bucket.breakSeconds += duration;
     } else if (record.type === "tasks") {
@@ -659,7 +664,7 @@ function buildMonthlyTrend(
     const duration = Math.max(0, Number(record.duration) || 0);
     if (FOCUS_STAT_TYPES.has(record.type)) {
       bucket.focusSeconds += duration;
-      bucket.timers += 1;
+      bucket.timers += countsAsTimer(record) ? 1 : 0;
     } else if (BREAK_STAT_TYPES.has(record.type)) {
       bucket.breakSeconds += duration;
     } else if (record.type === "tasks") {
@@ -750,7 +755,7 @@ export function aggregateStats(
     const duration = Math.max(0, Number(record.duration) || 0);
     if (FOCUS_STAT_TYPES.has(record.type)) {
       focusSeconds += duration;
-      timersCompleted += 1;
+      timersCompleted += countsAsTimer(record) ? 1 : 0;
     } else if (BREAK_STAT_TYPES.has(record.type)) {
       breakSeconds += duration;
     } else if (record.type === "tasks") {

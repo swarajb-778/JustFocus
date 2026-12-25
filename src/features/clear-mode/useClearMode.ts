@@ -18,6 +18,8 @@ export const CLEAR_MODE_ANNOUNCEMENT_DURATION_MS = 2800;
 export const CLEAR_MODE_HINT_STORAGE_KEY = "justfocus-clear-hint";
 export const CLEAR_MODE_HINT_MESSAGE =
   "Move the mouse or press any key to bring everything back. Press C to turn it off.";
+export const CLEAR_MODE_TOUCH_HINT_MESSAGE =
+  "Tap anywhere to bring everything back. Turn it off in Settings, under Extras.";
 
 export const CLEAR_MODE_ACTIVITY_EVENTS = [
   "pointermove",
@@ -194,6 +196,29 @@ function hasOpenNativeDialog(): boolean {
 }
 
 /**
+ * A finger can't hover to wake the screen first, so the tap that brings the
+ * controls back would also press whichever one was hidden under it.
+ */
+function ignoreTapOnHiddenControls(): void {
+  const tap = new AbortController();
+  const options = { capture: true, signal: tap.signal };
+  const finish = () => tap.abort();
+  const ignore = (event: Event) => {
+    if (event.type === "click") finish();
+    if (!(event.target instanceof Element)) return;
+    if (!event.target.closest("[data-clear-fade]")) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  // mousedown is what would focus a hidden text field and open the keyboard.
+  window.addEventListener("mousedown", ignore, options);
+  window.addEventListener("click", ignore, options);
+  // A scroll ends without a click. Whatever comes next is deliberate.
+  window.addEventListener("pointerdown", finish, options);
+  window.addEventListener("keydown", finish, options);
+}
+
+/**
  * Toggles the user's Clear Mode preference (`settings.extras.autoClear`),
  * deactivates Clear Mode immediately if turned off, and posts a toggle
  * announcement toast.
@@ -278,11 +303,11 @@ export function useClearMode(options?: UseClearModeOptions): {
 
     lastActivityRef.current = Date.now();
 
-    const onActivity = () => {
+    const onActivity = (event: Event) => {
       lastActivityRef.current = Date.now();
-      if (activeRef.current) {
-        applyClearState(false);
-      }
+      if (!activeRef.current) return;
+      applyClearState(false);
+      if (event.type === "pointerdown") ignoreTapOnHiddenControls();
     };
 
     for (const eventName of CLEAR_MODE_ACTIVITY_EVENTS) {

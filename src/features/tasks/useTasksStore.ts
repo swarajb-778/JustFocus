@@ -1,6 +1,5 @@
 "use client";
 
-import { useEffect } from "react";
 import { create } from "zustand";
 import {
   createJSONStorage,
@@ -15,6 +14,9 @@ import { justFocusDb } from "@/db/indexedDb";
 import { useAppStore } from "@/store/useAppStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import { chunk, fetchAllRows, getErrorMessage } from "@/lib/supabase/rows";
+import { useSessionStore } from "@/features/sessions/useSessionManager";
+import { notifyStatsUpdated } from "@/features/stats/useStatsStore";
 import {
   DEFAULT_TASK_DURATION_SEC,
   TASK_MAX_LENGTH,
@@ -47,6 +49,9 @@ export const TASKS_STORAGE_KEY = "justfocus_tasks_v1";
 export const LATER_BAR_DROP_ID = "tasks-later-bar";
 export const LATER_ZONE_DROP_ID = "later-dropzone";
 export const TODAY_ZONE_DROP_ID = "today-dropzone";
+
+const DELETE_BATCH_SIZE = 100;
+const UNDO_DURATION_MS = 8_000;
 
 export type TaskSyncState = "idle" | "syncing" | "ok" | "error";
 
@@ -195,18 +200,23 @@ function fireAllDoneConfetti(): void {
   }
 }
 
-function recordTaskCompletionStat(nowMs: number): void {
-  void justFocusDb
-    .putStat({
-      id: generateUlid(),
-      date: getLocalDateString(new Date(nowMs)),
-      timestamp: nowMs,
-      duration: 1,
-      type: "tasks",
-    })
-    .catch(() => {
-      // Non-fatal in private browsing or restricted storage
-    });
+/** Counts a task once per day, however often it is unchecked and rechecked. */
+async function recordTaskCompletionStat(
+  taskUlid: string,
+  nowMs: number
+): Promise<void> {
+  const date = getLocalDateString(new Date(nowMs));
+  const id = `task-${taskUlid}-${date}`;
+  if (await justFocusDb.getStat(id)) return;
+  await justFocusDb.putStat({
+    id,
+    date,
+    timestamp: nowMs,
+    duration: 1,
+    type: "tasks",
+  });
+  notifyStatsUpdated();
+  useSessionStore.getState().recordTaskCompleted();
 }
 
 function arrayMoveImmutable<T>(items: readonly T[], from: number, to: number): T[] {
@@ -249,11 +259,78 @@ function fromSupabaseRow(row: SupabaseTaskRow): TaskItem {
   };
 }
 
+function isSameTask(a: TaskItem, b: TaskItem): boolean {
+  return (
+    a.name === b.name &&
+    a.emoji === b.emoji &&
+    a.tagColor === b.tagColor &&
+    a.durationSec === b.durationSec &&
+    a.completed === b.completed &&
+    a.order === b.order &&
+    a.parentUlid === b.parentUlid &&
+    a.later === b.later &&
+    a.updatedAt === b.updatedAt
+  );
+}
+
+/** Last-write-wins merge that also honours deletions made on other devices. */
+export function mergeTasks({
+  local,
+  remote,
+  synced,
+  deleted,
+}: {
+  local: readonly TaskItem[];
+  remote: ReadonlyMap<string, TaskItem>;
+  synced: ReadonlySet<string>;
+  deleted: ReadonlySet<string>;
+}): TaskItem[] {
+  const localUlids = new Set(local.map((task) => task.ulid));
+  const kept = local
+    .filter((task) => remote.has(task.ulid) || !synced.has(task.ulid))
+    .map((task) => {
+      const other = remote.get(task.ulid);
+      // Ties go to the cloud copy, otherwise two devices keep re-pushing their own order.
+      return other && other.updatedAt >= task.updatedAt ? other : task;
+    });
+  const pulled = Array.from(remote.values()).filter(
+    (task) => !localUlids.has(task.ulid) && !deleted.has(task.ulid)
+  );
+  return [...kept, ...pulled];
+}
+
+/** Layers edits made between `before` and `current` on top of `merged`. */
+function applyEditsSince(
+  before: readonly TaskItem[],
+  current: readonly TaskItem[],
+  merged: readonly TaskItem[]
+): TaskItem[] {
+  const beforeById = new Map(before.map((task) => [task.ulid, task]));
+  const currentUlids = new Set(current.map((task) => task.ulid));
+  const edited = new Map(
+    current
+      .filter((task) => {
+        const previous = beforeById.get(task.ulid);
+        return !previous || !isSameTask(previous, task);
+      })
+      .map((task) => [task.ulid, task])
+  );
+  const mergedUlids = new Set(merged.map((task) => task.ulid));
+  return normalizeTaskList([
+    ...merged
+      .filter((t) => currentUlids.has(t.ulid) || !beforeById.has(t.ulid))
+      .map((t) => edited.get(t.ulid) ?? t),
+    ...Array.from(edited.values()).filter((t) => !mergedUlids.has(t.ulid)),
+  ]);
+}
+
 export interface TasksStoreState {
   tasks: TaskItem[];
   laterOpen: boolean;
   collapsedParents: Record<string, boolean>;
   deletedUlids: string[];
+  /** Tasks known to exist in the cloud; one that vanishes there was deleted elsewhere. */
+  syncedUlids: string[];
   syncState: TaskSyncState;
   lastSyncedAt: number | null;
   syncError: string | null;
@@ -283,6 +360,9 @@ export interface TasksStoreState {
     options?: ReorderTaskOptions
   ) => void;
   clearAllTasks: () => void;
+  /** Deletes the given tasks and offers to undo it. */
+  removeTasks: (removed: TaskItem[]) => void;
+  restoreTasks: (removed: TaskItem[]) => void;
 
   setLaterOpen: (open: boolean) => void;
   toggleLaterOpen: () => void;
@@ -291,7 +371,8 @@ export interface TasksStoreState {
   setTasks: (tasks: TaskItem[]) => void;
   setHasHydrated: (hydrated: boolean) => void;
 
-  syncTasksNow: () => Promise<void>;
+  /** Only syncs while `userId` is still the signed-in user. */
+  syncTasksNow: (userId: string) => Promise<void>;
 }
 
 export const useTasksStore = create<TasksStoreState>()(
@@ -301,6 +382,7 @@ export const useTasksStore = create<TasksStoreState>()(
       laterOpen: false,
       collapsedParents: {},
       deletedUlids: [],
+      syncedUlids: [],
       syncState: "idle",
       lastSyncedAt: null,
       syncError: null,
@@ -532,8 +614,7 @@ export const useTasksStore = create<TasksStoreState>()(
         set({ tasks: nextTasks });
 
         if (nextCompleted) {
-          recordTaskCompletionStat(now);
-          useAppStore.getState().completeChecklistItem("complete");
+          void recordTaskCompletionStat(target.ulid, now);
 
           const nextEta = getTaskEtaSummary(nextTasks, false, 0, now);
           if (!prevEta.allDone && nextEta.allDone) {
@@ -543,29 +624,60 @@ export const useTasksStore = create<TasksStoreState>()(
       },
 
       deleteTask: (ulid) => {
-        set((state) => {
-          const toDelete = new Set<string>();
-          for (const task of state.tasks) {
-            if (task.ulid === ulid || task.parentUlid === ulid) {
-              toDelete.add(task.ulid);
+        const removed = get().tasks.filter(
+          (task) => task.ulid === ulid || task.parentUlid === ulid
+        );
+        get().removeTasks(removed);
+      },
+
+      removeTasks: (removed) => {
+        if (removed.length === 0) return;
+        const ulids = new Set(removed.map((task) => task.ulid));
+        set((state) => ({
+          tasks: normalizeTaskList(
+            state.tasks.filter((task) => !ulids.has(task.ulid))
+          ),
+          collapsedParents: Object.fromEntries(
+            Object.entries(state.collapsedParents).filter(
+              ([parentUlid]) => !ulids.has(parentUlid)
+            )
+          ),
+          deletedUlids: Array.from(new Set([...state.deletedUlids, ...ulids])),
+        }));
+
+        const [first, ...others] = removed.filter((task) => task.name.trim());
+        if (!first) return;
+        useAppStore
+          .getState()
+          .pushToast(
+            `Deleted "${first.name}"${others.length > 0 ? ` and ${others.length} more` : ""}.`,
+            {
+              durationMs: UNDO_DURATION_MS,
+              action: {
+                label: "Undo",
+                onSelect: () => get().restoreTasks(removed),
+              },
             }
-          }
-          if (toDelete.size === 0) return state;
+          );
+      },
 
-          const remaining = state.tasks.filter((t) => !toDelete.has(t.ulid));
-          const nextCollapsed = { ...state.collapsedParents };
-          for (const removedId of toDelete) {
-            delete nextCollapsed[removedId];
-          }
-
-          return {
-            tasks: normalizeTaskList(remaining),
-            collapsedParents: nextCollapsed,
-            deletedUlids: Array.from(
-              new Set([...state.deletedUlids, ...toDelete])
-            ),
-          };
-        });
+      restoreTasks: (removed) => {
+        const now = Date.now();
+        const ulids = new Set(removed.map((task) => task.ulid));
+        set((state) => ({
+          tasks: normalizeTaskList([
+            ...state.tasks.filter((task) => !ulids.has(task.ulid)),
+            // Half a step up puts it right before the task that took its place
+            ...removed.map((task) => ({
+              ...task,
+              order: task.order - 0.5,
+              updatedAt: now,
+            })),
+          ]),
+          deletedUlids: state.deletedUlids.filter((ulid) => !ulids.has(ulid)),
+          // Otherwise its absence in the cloud would count as deleted elsewhere
+          syncedUlids: state.syncedUlids.filter((ulid) => !ulids.has(ulid)),
+        }));
       },
 
       duplicateTask: (ulid) => {
@@ -992,18 +1104,7 @@ export const useTasksStore = create<TasksStoreState>()(
         }
       },
 
-      clearAllTasks: () => {
-        set((state) => ({
-          tasks: [],
-          collapsedParents: {},
-          deletedUlids: Array.from(
-            new Set([
-              ...state.deletedUlids,
-              ...state.tasks.map((task) => task.ulid),
-            ])
-          ),
-        }));
-      },
+      clearAllTasks: () => get().removeTasks(get().tasks),
 
       setLaterOpen: (open) => set({ laterOpen: Boolean(open) }),
 
@@ -1030,10 +1131,10 @@ export const useTasksStore = create<TasksStoreState>()(
 
       setHasHydrated: (hydrated) => set({ hasHydrated: hydrated }),
 
-      syncTasksNow: async () => {
+      syncTasksNow: async (userId) => {
         const supabase = getSupabaseBrowserClient();
         const auth = useAppStore.getState().auth;
-        if (!supabase || auth.status !== "authenticated" || !auth.user) {
+        if (!supabase || auth.user?.id !== userId) {
           set({ syncState: "idle", syncError: null });
           return;
         }
@@ -1042,88 +1143,94 @@ export const useTasksStore = create<TasksStoreState>()(
         set({ syncState: "syncing", syncError: null });
 
         try {
-          const userId = auth.user.id;
           const pendingDeletes = [...get().deletedUlids];
 
-          if (pendingDeletes.length > 0) {
+          for (const ulids of chunk(pendingDeletes, DELETE_BATCH_SIZE)) {
             const { error: deleteErr } = await supabase
               .from("tasks")
               .delete()
               .eq("user_id", userId)
-              .in("ulid", pendingDeletes);
+              .in("ulid", ulids);
             if (deleteErr) throw deleteErr;
           }
 
-          const { data, error: fetchErr } = await supabase
-            .from("tasks")
-            .select("*")
-            .eq("user_id", userId);
-          if (fetchErr) throw fetchErr;
-
-          const remoteRows = (data ?? []) as SupabaseTaskRow[];
-          const remoteMap = new Map<string, TaskItem>();
-          for (const row of remoteRows) {
-            remoteMap.set(row.ulid, fromSupabaseRow(row));
+          const remoteRows = await fetchAllRows<SupabaseTaskRow>((from, to) =>
+            supabase
+              .from("tasks")
+              .select("*")
+              .eq("user_id", userId)
+              .order("ulid")
+              .range(from, to)
+          );
+          // Without a session Supabase answers with zero rows instead of an error,
+          // which would look like every task had been deleted elsewhere.
+          const { data: current } = await supabase.auth.getSession();
+          if (current.session?.user.id !== userId) {
+            throw new Error("Your session ended. Sign in again to sync.");
           }
 
-          const localTasks = get().tasks;
-          const deletedSet = new Set(pendingDeletes);
-          const mergedMap = new Map<string, TaskItem>();
-
-          // Last-write-wins merge by `updatedAt`
-          for (const local of localTasks) {
-            const remote = remoteMap.get(local.ulid);
-            if (!remote || local.updatedAt >= remote.updatedAt) {
-              mergedMap.set(local.ulid, local);
-            } else {
-              mergedMap.set(remote.ulid, remote);
-            }
-          }
-
-          for (const [remoteUlid, remote] of remoteMap.entries()) {
-            if (!mergedMap.has(remoteUlid) && !deletedSet.has(remoteUlid)) {
-              mergedMap.set(remoteUlid, remote);
-            }
-          }
-
-          const mergedNormalized = normalizeTaskList(
-            Array.from(mergedMap.values())
+          const remote = new Map(
+            remoteRows.map((row) => [row.ulid, fromSupabaseRow(row)])
           );
 
-          // Upsert parents before subtasks to satisfy `parent_ulid` FK
-          const parentsToPush = mergedNormalized
-            .filter((t) => t.parentUlid === null)
-            .map((t) => toSupabaseRow(t, userId));
-          const subtasksToPush = mergedNormalized
-            .filter((t) => t.parentUlid !== null)
-            .map((t) => toSupabaseRow(t, userId));
+          const snapshot = get().tasks;
+          const merged = normalizeTaskList(
+            mergeTasks({
+              local: snapshot,
+              remote,
+              synced: new Set(get().syncedUlids),
+              deleted: new Set(pendingDeletes),
+            })
+          );
 
-          if (parentsToPush.length > 0) {
-            const { error: upParentErr } = await supabase
-              .from("tasks")
-              .upsert(parentsToPush, { onConflict: "ulid" });
-            if (upParentErr) throw upParentErr;
+          // Parents go first to satisfy the `parent_ulid` foreign key.
+          for (const isParent of [true, false]) {
+            const group = merged.filter(
+              (task) => (task.parentUlid === null) === isParent
+            );
+            const created = group
+              .filter((task) => !remote.has(task.ulid))
+              .map((task) => toSupabaseRow(task, userId));
+            const changed = group
+              .filter((task) => {
+                const other = remote.get(task.ulid);
+                return other !== undefined && !isSameTask(task, other);
+              })
+              .map((task) => toSupabaseRow(task, userId));
+
+            if (created.length > 0) {
+              const { error } = await supabase
+                .from("tasks")
+                .upsert(created, { onConflict: "ulid", ignoreDuplicates: true });
+              if (error) throw error;
+            }
+            if (changed.length > 0) {
+              const { error } = await supabase
+                .from("tasks")
+                .upsert(changed, { onConflict: "ulid" });
+              if (error) throw error;
+            }
           }
 
-          if (subtasksToPush.length > 0) {
-            const { error: upSubErr } = await supabase
-              .from("tasks")
-              .upsert(subtasksToPush, { onConflict: "ulid" });
-            if (upSubErr) throw upSubErr;
-          }
-
-          set({
-            tasks: mergedNormalized,
-            deletedUlids: [],
+          set((state) => ({
+            // Re-apply whatever the user edited while the requests were in flight.
+            tasks: applyEditsSince(snapshot, state.tasks, merged),
+            // Undone and deleted again meanwhile: it was uploaded, so delete it next time
+            deletedUlids: state.deletedUlids.filter(
+              (ulid) =>
+                !pendingDeletes.includes(ulid) ||
+                merged.some((task) => task.ulid === ulid)
+            ),
+            syncedUlids: merged.map((task) => task.ulid),
             syncState: "ok",
             lastSyncedAt: Date.now(),
             syncError: null,
-          });
+          }));
         } catch (err) {
           set({
             syncState: "error",
             syncError:
-              err instanceof Error ? err.message : "Failed to sync tasks",
+              getErrorMessage(err, "Failed to sync tasks"),
           });
         }
       },
@@ -1136,6 +1243,7 @@ export const useTasksStore = create<TasksStoreState>()(
         laterOpen: state.laterOpen,
         collapsedParents: state.collapsedParents,
         deletedUlids: state.deletedUlids,
+        syncedUlids: state.syncedUlids,
       }),
       merge: (persisted, current) => {
         const raw = persisted as
@@ -1144,6 +1252,7 @@ export const useTasksStore = create<TasksStoreState>()(
               laterOpen?: boolean;
               collapsedParents?: Record<string, boolean>;
               deletedUlids?: string[];
+              syncedUlids?: string[];
             }
           | undefined;
         return {
@@ -1159,6 +1268,9 @@ export const useTasksStore = create<TasksStoreState>()(
           deletedUlids: Array.isArray(raw?.deletedUlids)
             ? [...raw.deletedUlids]
             : [],
+          syncedUlids: Array.isArray(raw?.syncedUlids)
+            ? [...raw.syncedUlids]
+            : [],
         };
       },
       onRehydrateStorage: () => (state) => {
@@ -1167,51 +1279,3 @@ export const useTasksStore = create<TasksStoreState>()(
     }
   )
 );
-
-const AUTO_SYNC_THROTTLE_MS = 5000;
-
-/**
- * Automatically refreshes synced tasks on tab visibility return & window focus
- * (Flocus v2.6 cloud task sync behavior). Safely no-ops when offline/signed out.
- */
-export function useTasksCloudSync(): void {
-  const authStatus = useAppStore((s) => s.auth.status);
-  const cloudEnabled = useAppStore((s) => s.auth.cloudEnabled);
-  const syncTasksNow = useTasksStore((s) => s.syncTasksNow);
-
-  useEffect(() => {
-    if (!cloudEnabled || authStatus !== "authenticated") return;
-    if (typeof window === "undefined" || typeof document === "undefined") {
-      return;
-    }
-
-    let lastTriggered = 0;
-    const triggerSync = () => {
-      const now = Date.now();
-      if (now - lastTriggered < AUTO_SYNC_THROTTLE_MS) return;
-      lastTriggered = now;
-      void syncTasksNow();
-    };
-
-    // Initial pull when signed in
-    triggerSync();
-
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        triggerSync();
-      }
-    };
-
-    const handleWindowFocus = () => {
-      triggerSync();
-    };
-
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    window.addEventListener("focus", handleWindowFocus);
-
-    return () => {
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-      window.removeEventListener("focus", handleWindowFocus);
-    };
-  }, [authStatus, cloudEnabled, syncTasksNow]);
-}

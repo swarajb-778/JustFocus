@@ -117,6 +117,14 @@ export function FocusTimerHero({
   const { isPipActive, isPipSupported, togglePip } = usePictureInPicture();
   const { hasActiveSession, endSession } = useSessionManager();
 
+  const handleEndSession = () => {
+    const { flushPartialCredit, resetCycle } = useTimerStore.getState();
+    // Both credit the time so far first. Only the host may stop a room's timer.
+    if (roomControlled) void flushPartialCredit();
+    else resetCycle();
+    void endSession("manual");
+  };
+
   useClearMode({ disabled: disableInternalClearModeHook });
 
   // Sync prop activeTask into timer store whenever provided
@@ -276,6 +284,7 @@ export function FocusTimerHero({
           <button
             type="button"
             onClick={handleTaskPromptClick}
+            data-drawer-toggle=""
             className="group inline-flex max-w-[min(90vw,460px)] items-center gap-2 rounded-full px-3.5 py-1.5 text-base font-medium transition-colors hover:bg-white/10 sm:text-lg"
             style={{
               color: "var(--jf-stage-fg)",
@@ -551,7 +560,7 @@ export function FocusTimerHero({
         <div data-clear-fade="">
           <button
             type="button"
-            onClick={() => void endSession("manual")}
+            onClick={handleEndSession}
             data-testid="timer-end-session-btn"
             className="inline-flex items-center gap-1.5 rounded-full border border-[var(--jf-stage-border)] bg-[var(--jf-stage-glass)] px-3.5 py-1.5 text-xs font-medium text-[var(--jf-stage-fg-muted)] backdrop-blur-md transition-colors hover:bg-[var(--jf-stage-glass-hover)] hover:text-[var(--jf-stage-fg)]"
           >

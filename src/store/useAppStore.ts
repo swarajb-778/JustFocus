@@ -55,6 +55,7 @@ export interface ToastNotification {
   message: string;
   tone?: "info" | "success" | "warning" | "error";
   durationMs?: number;
+  action?: { label: string; onSelect: () => void };
 }
 
 export interface AppStoreState {
@@ -98,7 +99,7 @@ export interface AppStoreState {
   setAuthUser: (user: UserProfile | null, status?: AuthState["status"]) => void;
   pushToast: (
     message: string,
-    options?: { tone?: ToastNotification["tone"]; durationMs?: number }
+    options?: Pick<ToastNotification, "tone" | "durationMs" | "action">
   ) => string;
   dismissToast: (id: string) => void;
 }
@@ -120,7 +121,8 @@ export const useAppStore = create<AppStoreState>()((set) => ({
   isTimerRunning: false,
   activeSessionId: null,
   auth: {
-    status: "anonymous",
+    // "loading" until the saved session is read, so nothing asks a signed-in user to log in
+    status: isSupabaseConfigured() ? "loading" : "anonymous",
     user: null,
     cloudEnabled: isSupabaseConfigured(),
   },
@@ -216,6 +218,7 @@ export const useAppStore = create<AppStoreState>()((set) => ({
           message,
           tone: options?.tone ?? "info",
           durationMs: options?.durationMs ?? 4000,
+          action: options?.action,
         },
       ],
     }));

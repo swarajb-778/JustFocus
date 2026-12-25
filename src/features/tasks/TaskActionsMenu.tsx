@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { AnchoredPopover } from "@/components/AnchoredPopover";
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -40,8 +41,6 @@ export function TaskActionsMenu({
   const isEmpty = task.name.trim().length === 0;
 
   useEffect(() => {
-    menuRef.current?.scrollIntoView?.({ block: "nearest" });
-
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (!target) return;
@@ -109,12 +108,13 @@ export function TaskActionsMenu({
   };
 
   return (
-    <div
+    <AnchoredPopover
       ref={menuRef}
+      anchorRef={anchorRef}
+      align="end"
       role="menu"
       aria-label="Task actions"
-      onClick={(e) => e.stopPropagation()}
-      className="absolute right-0 top-full z-50 mt-1 w-52 overflow-hidden rounded-xl border border-[var(--jf-border-hover)] bg-[#141426]/98 p-1.5 text-xs text-[var(--jf-fg)] shadow-[var(--jf-shadow-popover)] backdrop-blur-xl"
+      className="w-52 overflow-hidden rounded-xl border border-[var(--jf-border-hover)] bg-[#141426]/98 p-1.5 text-xs text-[var(--jf-fg)] shadow-[var(--jf-shadow-popover)] backdrop-blur-xl"
     >
       {/* Add subtask / Move to main list */}
       {isSubtask ? (
@@ -239,6 +239,6 @@ export function TaskActionsMenu({
         <Trash2 className="size-3.5 shrink-0" aria-hidden="true" />
         <span>Delete task</span>
       </button>
-    </div>
+    </AnchoredPopover>
   );
 }

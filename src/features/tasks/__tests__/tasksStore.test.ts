@@ -13,6 +13,7 @@ import {
   getTaskEtaSummary,
   getTaskSubtasks,
   getTopLevelTasks,
+  mergeTasks,
   useTasksStore,
 } from "../useTasksStore";
 
@@ -304,5 +305,41 @@ describe("useTasksStore — ULID CRUD, Subtasks, ETAs, Later & Drag Reorder", ()
     };
     expect(parsed.state.tasks[0]?.name).toBe("Persisted task");
     expect(parsed.state.laterOpen).toBe(true);
+  });
+
+  it("settles on the cloud's copy when neither version of a task is newer", () => {
+    const base = useTasksStore.getState().addTask({ name: "Same edit time" });
+    const [merged] = mergeTasks({
+      local: [{ ...base, order: 0 }],
+      remote: new Map([[base.ulid, { ...base, order: 1 }]]),
+      synced: new Set([base.ulid]),
+      deleted: new Set(),
+    });
+    expect(merged.order).toBe(1);
+  });
+
+  it("puts a deleted task back where it was when the user undoes it", () => {
+    const { addTask, addSubtask, deleteTask } = useTasksStore.getState();
+    const names = () => useTasksStore.getState().tasks.map((t) => t.name);
+    addTask({ name: "First" });
+    const second = addTask({ name: "Second" });
+    addSubtask(second.ulid, { name: "Step" });
+    addTask({ name: "Third" });
+
+    deleteTask(second.ulid);
+    expect(names()).toEqual(["First", "Third"]);
+    const toast = useAppStore.getState().toasts.at(-1);
+    expect(toast?.message).toContain("Second");
+
+    toast?.action?.onSelect();
+    expect(names()).toEqual(["First", "Second", "Step", "Third"]);
+    expect(useTasksStore.getState().deletedUlids).toEqual([]);
+  });
+
+  it("does not offer to undo the removal of an empty row", () => {
+    useAppStore.setState({ toasts: [] });
+    const { ulid } = useTasksStore.getState().addTask();
+    useTasksStore.getState().deleteTask(ulid);
+    expect(useAppStore.getState().toasts).toEqual([]);
   });
 });

@@ -366,6 +366,7 @@ export function usePictureInPicture(): {
             return;
           }
           event.preventDefault();
+          if (event.repeat) return;
           const timerState = useTimerStore.getState();
           if (!timerState.roomControlled) {
             timerState.toggle();

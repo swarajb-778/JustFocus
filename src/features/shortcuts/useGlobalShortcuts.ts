@@ -174,7 +174,9 @@ export function useGlobalShortcuts(options?: UseGlobalShortcutsOptions): void {
       if (key === " " || event.code === "Space") {
         if (
           event.target instanceof HTMLElement &&
-          event.target.closest('button, a, summary, [role="button"]')
+          event.target.closest('button, a, summary, [role="button"]') &&
+          // A button that merely kept focus after a click must not swallow Space
+          event.target.matches(":focus-visible")
         ) {
           return;
         }

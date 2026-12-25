@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import type { TimerStyle } from "@/types";
 import { FLIP_CLOCK_THEMES, STATIC_TALLIES, DYNAMIC_TALLIES } from "@/data/tallies";
 import { ALERT_SOUNDS } from "@/data/sounds";
@@ -161,6 +168,44 @@ describe("JustFocus Timer Visual Styles, Hero, Ambient Mini & Settings Panel", (
       expect(screen.getByText("Ship Wave 1B")).toBeTruthy();
       expect(screen.getByTestId("timer-completion-banner").textContent).toContain(
         "50m"
+      );
+    });
+  });
+
+  describe("End Session", () => {
+    const startTenMinutesAgo = () =>
+      act(() =>
+        useTimerStore.getState().start({ now: Date.now() - 10 * 60_000 })
+      );
+
+    it("stops the timer, saves its time and starts over with a fresh cycle", async () => {
+      useTimerStore.setState({ cycleCount: 2 });
+      render(<FocusTimerHero />);
+      startTenMinutesAgo();
+      fireEvent.click(screen.getByTestId("timer-end-session-btn"));
+
+      expect(useTimerStore.getState()).toMatchObject({
+        isRunning: false,
+        hasStartedSegment: false,
+        elapsedSec: 0,
+        remainingSec: 1500,
+        cycleCount: 0,
+      });
+      await waitFor(() =>
+        expect(
+          useAppStore.getState().sessionReviewData?.session.focusSeconds
+        ).toBe(600)
+      );
+    });
+
+    it("leaves a room's timer to the host", async () => {
+      render(<FocusTimerHero />);
+      startTenMinutesAgo();
+      act(() => useTimerStore.setState({ roomControlled: true }));
+      fireEvent.click(screen.getByTestId("timer-end-session-btn"));
+      expect(useTimerStore.getState().isRunning).toBe(true);
+      await waitFor(() =>
+        expect(useAppStore.getState().sessionReviewData).not.toBeNull()
       );
     });
   });

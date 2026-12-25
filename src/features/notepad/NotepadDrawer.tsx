@@ -25,8 +25,12 @@ import {
   Strikethrough,
   Trash2,
   Underline as UnderlineIcon,
+  X,
 } from "lucide-react";
+import { useAppStore } from "@/store/useAppStore";
 import {
+  NOTEPAD_FLUSH_EVENT,
+  NOTEPAD_REPLACED_EVENT,
   clearNotepadContent,
   countWordsAndChars,
   loadNotepadContent,
@@ -185,6 +189,7 @@ function ToolbarButton({
 }
 
 export function NotepadDrawer({ className = "" }: NotepadDrawerProps) {
+  const setActiveDrawer = useAppStore((s) => s.setActiveDrawer);
   const [confirmClear, setConfirmClear] = useState(false);
   const [counts, setCounts] = useState<NotepadCounts>({ words: 0, chars: 0 });
   const [, setToolbarTick] = useState(0);
@@ -247,18 +252,39 @@ export function NotepadDrawer({ className = "" }: NotepadDrawerProps) {
     },
   });
 
-  // Flush any pending debounced save on unmount
+  // Flush any pending debounced save on unmount and when the page is hidden
   useEffect(() => {
-    return () => {
-      if (debounceRef.current) {
-        clearTimeout(debounceRef.current);
-        debounceRef.current = null;
-        if (latestHtmlRef.current !== null) {
-          saveNotepadContent(latestHtmlRef.current);
-        }
+    const flush = () => {
+      if (!debounceRef.current) return;
+      clearTimeout(debounceRef.current);
+      debounceRef.current = null;
+      if (latestHtmlRef.current !== null) {
+        saveNotepadContent(latestHtmlRef.current);
       }
     };
+    window.addEventListener("pagehide", flush);
+    window.addEventListener(NOTEPAD_FLUSH_EVENT, flush);
+    // Capture phase: save before the cloud sync's own listener reads the note.
+    document.addEventListener("visibilitychange", flush, true);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      window.removeEventListener(NOTEPAD_FLUSH_EVENT, flush);
+      document.removeEventListener("visibilitychange", flush, true);
+      flush();
+    };
   }, []);
+
+  // Show the version that just arrived from another device
+  useEffect(() => {
+    if (!editor) return;
+    const handleReplaced = () => {
+      editor.commands.setContent(loadNotepadContent(), { emitUpdate: false });
+      setCounts(readEditorCounts(editor));
+    };
+    window.addEventListener(NOTEPAD_REPLACED_EVENT, handleReplaced);
+    return () =>
+      window.removeEventListener(NOTEPAD_REPLACED_EVENT, handleReplaced);
+  }, [editor]);
 
   const isEmpty = counts.chars === 0;
 
@@ -301,7 +327,7 @@ export function NotepadDrawer({ className = "" }: NotepadDrawerProps) {
     <section
       aria-label="Notepad"
       data-testid="notepad-drawer"
-      className={`jf-glass-panel flex w-[min(92vw,464px)] flex-col overflow-hidden text-left ${className}`}
+      className={`jf-glass-panel flex w-[min(92vw,464px)] flex-col overflow-hidden max-sm:max-h-[calc(100dvh-11rem)] max-sm:overflow-y-auto text-left ${className}`}
     >
       {/* Scoped TipTap Prose & Checklist Styling */}
       <style>{`
@@ -421,16 +447,27 @@ export function NotepadDrawer({ className = "" }: NotepadDrawerProps) {
             </button>
           </div>
         ) : (
-          <button
-            type="button"
-            aria-label="Clear notepad"
-            title="Clear notepad"
-            disabled={isEmpty}
-            onClick={() => setConfirmClear(true)}
-            className="flex size-8 items-center justify-center rounded-lg text-[var(--jf-fg-muted)] transition-colors hover:bg-white/10 hover:text-red-300 disabled:opacity-35"
-          >
-            <Trash2 className="size-4" aria-hidden="true" />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              aria-label="Clear notepad"
+              title="Clear notepad"
+              disabled={isEmpty}
+              onClick={() => setConfirmClear(true)}
+              className="flex size-8 items-center justify-center rounded-lg text-[var(--jf-fg-muted)] transition-colors hover:bg-white/10 hover:text-red-300 disabled:opacity-35"
+            >
+              <Trash2 className="size-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label="Close notepad"
+              title="Close"
+              onClick={() => setActiveDrawer(null)}
+              className="flex size-8 items-center justify-center rounded-lg text-[var(--jf-fg-muted)] transition-colors hover:bg-white/10 hover:text-white"
+            >
+              <X className="size-4" aria-hidden="true" />
+            </button>
+          </div>
         )}
       </header>
 

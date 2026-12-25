@@ -10,6 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type { ShareGroupId } from "@/types";
+import { OWNER_TOKEN_HEADER } from "@/lib/ownerToken";
 import { useAppStore } from "@/store/useAppStore";
 import {
   extractShareGroups,
@@ -94,6 +95,7 @@ export function SettingsSharePanel() {
         name: string;
         groups: ShareGroupId[];
         updatedAt?: string;
+        ownerToken?: string;
       };
       const meta: SavedShareLinkMeta = {
         id: data.id,
@@ -101,6 +103,7 @@ export function SettingsSharePanel() {
         groups: data.groups ?? selectedGroups,
         url: buildPresetUrl(data.id),
         updatedAt: data.updatedAt ?? new Date().toISOString(),
+        ownerToken: data.ownerToken,
       };
       setSavedLink(meta);
       writeLastShareLink(meta);
@@ -124,7 +127,10 @@ export function SettingsSharePanel() {
         `/api/presets/${encodeURIComponent(savedLink.id)}`,
         {
           method: "PUT",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            [OWNER_TOKEN_HEADER]: savedLink.ownerToken ?? "",
+          },
           body: JSON.stringify({
             name,
             groups: selectedGroups,
@@ -134,12 +140,12 @@ export function SettingsSharePanel() {
       );
 
       if (!res.ok) {
-        // If old in-memory preset expired across server restarts, recreate cleanly
-        if (res.status === 404) {
+        // Links made before ownership existed can't be edited, only replaced
+        if (res.status === 404 || res.status === 403) {
           setIsUpdating(false);
           setSavedLink(null);
           writeLastShareLink(null);
-          setError("Previous link expired — click Create share link to generate a fresh one.");
+          setError("This link can no longer be edited. Create a new share link instead.");
           return;
         }
         const body = (await res.json().catch(() => ({}))) as { error?: string };
@@ -160,6 +166,7 @@ export function SettingsSharePanel() {
         groups: data.groups ?? selectedGroups,
         url: buildPresetUrl(data.id),
         updatedAt: data.updatedAt ?? new Date().toISOString(),
+        ownerToken: savedLink.ownerToken,
       };
       setSavedLink(meta);
       writeLastShareLink(meta);
@@ -179,11 +186,33 @@ export function SettingsSharePanel() {
     setError(null);
 
     try {
-      await fetch(`/api/presets/${encodeURIComponent(savedLink.id)}`, {
-        method: "DELETE",
-      });
+      const res = await fetch(
+        `/api/presets/${encodeURIComponent(savedLink.id)}`,
+        {
+          method: "DELETE",
+          headers: { [OWNER_TOKEN_HEADER]: savedLink.ownerToken ?? "" },
+        }
+      );
+      if (res.status === 403) {
+        setSavedLink(null);
+        writeLastShareLink(null);
+        setIsDeleting(false);
+        pushToast(
+          "This older link can't be deleted from here. It was removed from this device only.",
+          { tone: "warning", durationMs: 7000 }
+        );
+        return;
+      }
+      if (!res.ok && res.status !== 404) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        setError(body.error ?? "Could not delete share link.");
+        setIsDeleting(false);
+        return;
+      }
     } catch {
-      // Clear locally even if already removed server-side
+      setError("Network error while deleting share link.");
+      setIsDeleting(false);
+      return;
     }
 
     setSavedLink(null);

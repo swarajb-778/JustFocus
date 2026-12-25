@@ -29,6 +29,17 @@ function getOrCreateAudioContext(): AudioContext | null {
   }
 }
 
+/**
+ * Unlocks audio while a tap or key press is being handled. Phones refuse to play
+ * the end-of-timer chime from a context that was first created minutes later.
+ */
+export function primeAlertAudio(): void {
+  const ctx = getOrCreateAudioContext();
+  if (ctx?.state === "suspended" && typeof ctx.resume === "function") {
+    void ctx.resume().catch(() => {});
+  }
+}
+
 function createNoiseBuffer(ctx: AudioContext, durationSec: number): AudioBuffer {
   const sampleRate = ctx.sampleRate || 44100;
   const length = Math.max(1, Math.ceil(sampleRate * durationSec));
@@ -202,6 +213,20 @@ export async function requestNotificationPermission(): Promise<
   }
 }
 
+async function showViaServiceWorker(
+  title: string,
+  details: NotificationOptions
+): Promise<void> {
+  if (!("serviceWorker" in navigator)) return;
+  try {
+    await navigator.serviceWorker.register("/sw.js");
+    const registration = await navigator.serviceWorker.ready;
+    await registration.showNotification(title, details);
+  } catch {
+    // Notifications are best effort; the in-app banner and chime still fire
+  }
+}
+
 /**
  * Dispatches a Web Notification when permission has been granted.
  */
@@ -216,13 +241,16 @@ export function sendTimerNotification(
   if (Notification.permission !== "granted") {
     return null;
   }
+  const details = {
+    body,
+    tag: options?.tag ?? "justfocus-timer",
+    silent: false,
+  };
   try {
-    return new Notification(title, {
-      body,
-      tag: options?.tag ?? "justfocus-timer",
-      silent: false,
-    });
+    return new Notification(title, details);
   } catch {
+    // Android only allows notifications through a service worker
+    void showViaServiceWorker(title, details);
     return null;
   }
 }

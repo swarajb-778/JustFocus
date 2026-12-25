@@ -713,6 +713,10 @@ export interface RoomRecord {
   participantsCount: number;
   createdAt?: string;
   updatedAt?: string;
+  /** Server time when the response was sent, to cancel out clock differences. */
+  serverNow?: number;
+  /** Only present in the response to the creator. */
+  ownerToken?: string;
 }
 
 // ----------------------------------------------------------------------------

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { AnchoredPopover } from "@/components/AnchoredPopover";
 import { Search, Shuffle, X } from "lucide-react";
 import { getRandomTaskEmoji } from "@/data/tallies";
 
@@ -149,7 +150,6 @@ export function EmojiPickerPopover({
   const [activeCategory, setActiveCategory] = useState<string>("all");
 
   useEffect(() => {
-    containerRef.current?.scrollIntoView?.({ block: "nearest" });
     searchInputRef.current?.focus();
 
     const handlePointerDown = (event: PointerEvent) => {
@@ -206,12 +206,12 @@ export function EmojiPickerPopover({
   };
 
   return (
-    <div
+    <AnchoredPopover
       ref={containerRef}
+      anchorRef={anchorRef}
       role="dialog"
       aria-label="Choose task emoji"
-      onClick={(e) => e.stopPropagation()}
-      className="absolute left-0 top-full z-50 mt-1.5 w-[268px] overflow-hidden rounded-2xl border border-[var(--jf-border-hover)] bg-[#141426]/98 text-[var(--jf-fg)] shadow-[var(--jf-shadow-popover)] backdrop-blur-xl"
+      className="w-[268px] overflow-hidden rounded-2xl border border-[var(--jf-border-hover)] bg-[#141426]/98 text-[var(--jf-fg)] shadow-[var(--jf-shadow-popover)] backdrop-blur-xl"
     >
       {/* Search bar */}
       <div className="border-b border-[var(--jf-border)] p-2">
@@ -323,6 +323,6 @@ export function EmojiPickerPopover({
           <span>Remove</span>
         </button>
       </div>
-    </div>
+    </AnchoredPopover>
   );
 }

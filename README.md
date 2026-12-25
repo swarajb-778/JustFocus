@@ -81,7 +81,14 @@ SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
 NEXT_PUBLIC_APP_URL=http://localhost:3000
 ```
 
-4. Restart `npm run dev`. When Supabase variables are absent, JustFocus gracefully degrades all clients to `null` and operates seamlessly offline.
+   `SUPABASE_SERVICE_ROLE_KEY` is required for rooms and share links: they are only readable by link through the server, and it signs the token that lets the creator edit or close them.
+
+4. In Supabase → Authentication → URL Configuration, set the Site URL to your deployed origin and add `https://<your-domain>/auth/callback` (and `http://localhost:3000/auth/callback`) to the redirect allow list.
+5. Restart `npm run dev`. When Supabase variables are absent, JustFocus gracefully degrades all clients to `null` and operates seamlessly offline.
+
+### How sync works
+
+While signed in, settings, tasks, notes, focus stats, sessions and uploaded wallpapers sync two ways: on sign-in, about two seconds after a change, when the app regains focus or connectivity, and once a minute while visible. Changes are merged per field against the last synced state, so two devices don't overwrite each other. Streaks are computed from the synced stats. Google and email sign-in with the same address open the same account; Google users can add a password under Settings → Account. The code lives in `src/features/sync`.
 
 ---
 

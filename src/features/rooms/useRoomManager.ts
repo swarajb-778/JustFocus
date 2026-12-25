@@ -20,10 +20,14 @@ import {
 } from "@/store/useSettingsStore";
 import { useTimerStore } from "@/features/timer/useTimerStore";
 import { useSoundscapeStore } from "@/features/sounds/useSoundscapeStore";
+import { OWNER_TOKEN_HEADER } from "@/lib/ownerToken";
+import { readJson } from "@/lib/storage";
 import { getOrCreateParticipantId } from "./roomUtils";
 
 export const POLL_INTERVAL_MS = 3_000;
 export const RATE_LIMIT_BACKOFF_MS = 32_000;
+const RESUME_RETRY_MS = 5_000;
+const POKE_DELAY_MS = 200;
 export const ROOMS_BROADCAST_CHANNEL = "justfocus-rooms";
 
 const ROOM_SHARE_GROUPS: readonly ShareGroupId[] = [
@@ -35,19 +39,37 @@ const ROOM_SHARE_GROUPS: readonly ShareGroupId[] = [
   "quotes",
 ];
 
-type LocalBroadcastMessage =
-  | {
-      type: "state_update";
-      roomId: string;
-      senderId: string;
-      state: RoomState;
-      participantsCount?: number;
-    }
-  | {
-      type: "room_closed";
-      roomId: string;
-      senderId: string;
-    };
+/**
+ * Peers only ever tell each other "something changed". The state itself always
+ * comes from the server, so nobody can spoof the host and everyone shares one clock.
+ */
+interface RoomChangedMessage {
+  type: "room_changed";
+  roomId: string;
+  senderId: string;
+}
+
+const HOSTED_ROOM_KEY = "justfocus_hosted_room_v1";
+
+interface HostedRoom {
+  id: string;
+  ownerToken: string;
+}
+
+function readHostedRoom(): HostedRoom | null {
+  return readJson<HostedRoom>(HOSTED_ROOM_KEY, () => window.sessionStorage);
+}
+
+/** Kept per tab so that reloading the page doesn't orphan the room. */
+function writeHostedRoom(room: HostedRoom | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (room) window.sessionStorage.setItem(HOSTED_ROOM_KEY, JSON.stringify(room));
+    else window.sessionStorage.removeItem(HOSTED_ROOM_KEY);
+  } catch {
+    // Without session storage the room still works until the page is reloaded
+  }
+}
 
 export interface RoomManagerStoreState {
   activeRoom: RoomRecord | null;
@@ -68,6 +90,8 @@ export interface RoomManagerStoreState {
   closeRoom: () => Promise<void>;
   fetchRoom: (roomId: string) => Promise<RoomRecord | null>;
   joinRoom: (room: RoomRecord) => Promise<void>;
+  /** Takes control back after the host reloads the page. */
+  resumeHostedRoom: (roomId?: string | null) => Promise<boolean>;
   dismissJoinPrompt: () => void;
   leaveRoom: (options?: { reason?: string }) => Promise<void>;
   pollRoomOnce: () => Promise<void>;
@@ -81,6 +105,27 @@ let broadcastChannel: BroadcastChannel | null = null;
 let realtimeChannel: RealtimeChannel | null = null;
 let lastAppliedUpdatedAt = 0;
 let isExecutingLocalHostAction = false;
+/** This device's clock minus the server's, refreshed with every response. */
+let clockOffsetMs = 0;
+let hostRequests: Promise<unknown> = Promise.resolve();
+
+function trackServerClock(serverNow: number | undefined): void {
+  if (typeof serverNow === "number") clockOffsetMs = Date.now() - serverNow;
+}
+
+/** Applies a server state after translating its timestamps to the local clock. */
+function followHost(state: RoomState): void {
+  lastAppliedUpdatedAt = state.updatedAt;
+  useTimerStore.getState().applyRemoteRoomState(
+    {
+      ...state,
+      updatedAt: state.updatedAt + clockOffsetMs,
+      startedAt:
+        state.startedAt === null ? null : state.startedAt + clockOffsetMs,
+    },
+    { isHost: false }
+  );
+}
 
 function stopTransports(): void {
   if (pollIntervalId !== null) {
@@ -104,40 +149,28 @@ function stopTransports(): void {
   }
 }
 
-function sendLocalBroadcast(message: LocalBroadcastMessage): void {
-  if (broadcastChannel) {
-    try {
-      broadcastChannel.postMessage(message);
-    } catch {
-      // Ignore closed channel errors
-    }
-  }
+let pendingPoke: ReturnType<typeof setTimeout> | null = null;
+
+/** However many "something changed" messages arrive at once, ask the server once. */
+function pollSoon(): void {
+  pendingPoke ??= setTimeout(() => {
+    pendingPoke = null;
+    void useRoomManagerStore.getState().pollRoomOnce();
+  }, POKE_DELAY_MS);
 }
 
-function applyIncomingRemoteState(
-  roomId: string,
-  remoteState: RoomState,
-  participantsCount?: number
-): void {
-  const store = useRoomManagerStore.getState();
-  if (!store.activeRoom || store.activeRoom.id !== roomId) return;
-
-  const updatedRoom: RoomRecord = {
-    ...store.activeRoom,
-    state: remoteState,
-    mode: remoteState.mode,
-    participantsCount: participantsCount ?? store.activeRoom.participantsCount,
-  };
-
-  useRoomManagerStore.setState({ activeRoom: updatedRoom });
-  useAppStore.getState().setRoomState(updatedRoom);
-
-  if (!store.isHost && remoteState.updatedAt >= lastAppliedUpdatedAt) {
-    lastAppliedUpdatedAt = remoteState.updatedAt;
-    useTimerStore
-      .getState()
-      .applyRemoteRoomState(remoteState, { isHost: false });
+function announceRoomChange(roomId: string, senderId: string): void {
+  const message: RoomChangedMessage = { type: "room_changed", roomId, senderId };
+  try {
+    broadcastChannel?.postMessage(message);
+  } catch {
+    // Channel already closed; guests still notice through polling
   }
+  void realtimeChannel?.send({
+    type: "broadcast",
+    event: message.type,
+    payload: {},
+  });
 }
 
 function startTransports(roomId: string, participantId: string): void {
@@ -147,17 +180,10 @@ function startTransports(roomId: string, participantId: string): void {
   if (typeof BroadcastChannel !== "undefined") {
     try {
       broadcastChannel = new BroadcastChannel(ROOMS_BROADCAST_CHANNEL);
-      broadcastChannel.onmessage = (event: MessageEvent<LocalBroadcastMessage>) => {
-        const msg = event.data;
-        if (!msg || msg.roomId !== roomId || msg.senderId === participantId) {
-          return;
-        }
-        if (msg.type === "state_update") {
-          applyIncomingRemoteState(roomId, msg.state, msg.participantsCount);
-        } else if (msg.type === "room_closed") {
-          void useRoomManagerStore
-            .getState()
-            .leaveRoom({ reason: "The host closed this room." });
+      broadcastChannel.onmessage = (event: MessageEvent<RoomChangedMessage>) => {
+        const message = event.data;
+        if (message?.roomId === roomId && message.senderId !== participantId) {
+          pollSoon();
         }
       };
     } catch {
@@ -177,24 +203,7 @@ function startTransports(roomId: string, participantId: string): void {
       });
 
       channel
-        .on("broadcast", { event: "timer_state" }, ({ payload }) => {
-          const data = payload as {
-            state?: RoomState;
-            participantsCount?: number;
-          };
-          if (data?.state) {
-            applyIncomingRemoteState(
-              roomId,
-              data.state,
-              data.participantsCount
-            );
-          }
-        })
-        .on("broadcast", { event: "room_closed" }, () => {
-          void useRoomManagerStore
-            .getState()
-            .leaveRoom({ reason: "The host closed this room." });
-        })
+        .on("broadcast", { event: "room_changed" }, pollSoon)
         .on("presence", { event: "sync" }, () => {
           const state = channel.presenceState();
           const count = Math.max(1, Object.keys(state).length);
@@ -290,6 +299,10 @@ export const useRoomManagerStore = create<RoomManagerStoreState>()(
         };
 
         lastAppliedUpdatedAt = normalized.state?.updatedAt ?? Date.now();
+        trackServerClock(room.serverNow);
+        if (room.ownerToken) {
+          writeHostedRoom({ id: room.id, ownerToken: room.ownerToken });
+        }
 
         set({
           activeRoom: normalized,
@@ -352,32 +365,21 @@ export const useRoomManagerStore = create<RoomManagerStoreState>()(
       const payload = useTimerStore.getState().getRoomSegmentPayload(action);
       const roomId = state.activeRoom.id;
 
-      // Broadcast optimistically over local & Realtime channels
-      sendLocalBroadcast({
-        type: "state_update",
-        roomId,
-        senderId: state.participantId,
-        state: payload,
-        participantsCount: state.activeRoom.participantsCount,
-      });
-
-      if (realtimeChannel) {
-        void realtimeChannel.send({
-          type: "broadcast",
-          event: "timer_state",
-          payload: {
-            state: payload,
-            participantsCount: state.activeRoom.participantsCount,
+      // One at a time, otherwise "pause" and "start" can arrive in the wrong order
+      const request = hostRequests.then(() =>
+        fetch(`/api/rooms/${encodeURIComponent(roomId)}/state`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            [OWNER_TOKEN_HEADER]: readHostedRoom()?.ownerToken ?? "",
           },
-        });
-      }
+          body: JSON.stringify(payload),
+        })
+      );
+      hostRequests = request.catch(() => {});
 
       try {
-        const res = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/state`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
+        const res = await request;
 
         if (res.status === 429) {
           set({ rateLimitUntil: Date.now() + RATE_LIMIT_BACKOFF_MS });
@@ -391,7 +393,10 @@ export const useRoomManagerStore = create<RoomManagerStoreState>()(
         const data = (await res.json()) as {
           state: RoomState;
           participantsCount?: number;
+          serverNow?: number;
         };
+        trackServerClock(data.serverNow);
+        announceRoomChange(roomId, state.participantId);
 
         const currentRoom = get().activeRoom;
         if (currentRoom && currentRoom.id === roomId) {
@@ -418,29 +423,19 @@ export const useRoomManagerStore = create<RoomManagerStoreState>()(
       const room = state.activeRoom;
       if (!room) return;
 
-      sendLocalBroadcast({
-        type: "room_closed",
-        roomId: room.id,
-        senderId: state.participantId,
-      });
-
-      if (realtimeChannel) {
-        void realtimeChannel.send({
-          type: "broadcast",
-          event: "room_closed",
-          payload: { roomId: room.id },
-        });
-      }
-
-      stopTransports();
-
       try {
         await fetch(`/api/rooms/${encodeURIComponent(room.id)}`, {
           method: "DELETE",
+          headers: {
+            [OWNER_TOKEN_HEADER]: readHostedRoom()?.ownerToken ?? "",
+          },
         });
       } catch {
-        // Ignore network errors on close
+        // Offline: the abandoned room expires on its own
       }
+      announceRoomChange(room.id, state.participantId);
+      stopTransports();
+      writeHostedRoom(null);
 
       useTimerStore.getState().clearRoomControl();
       useAppStore.getState().setRoomState(null);
@@ -486,6 +481,7 @@ export const useRoomManagerStore = create<RoomManagerStoreState>()(
         }
 
         const room = (await res.json()) as RoomRecord;
+        trackServerClock(room.serverNow);
         const normalized: RoomRecord = {
           ...room,
           isHost: false,
@@ -521,10 +517,7 @@ export const useRoomManagerStore = create<RoomManagerStoreState>()(
       });
 
       // Sync timer store to host's authoritative room state
-      lastAppliedUpdatedAt = room.state.updatedAt;
-      useTimerStore
-        .getState()
-        .applyRemoteRoomState(room.state, { isHost: false });
+      followHost(room.state);
 
       // Start shared ambient sounds (if included & not muted)
       const sharedSounds = room.options.sounds?.active ?? [];
@@ -568,7 +561,9 @@ export const useRoomManagerStore = create<RoomManagerStoreState>()(
             participants?: number;
             participantsCount?: number;
             state?: RoomState;
+            serverNow?: number;
           };
+          trackServerClock(data.serverNow);
           const liveCount = Math.max(
             1,
             data.participantsCount ?? data.participants ?? joinedRecord.participantsCount
@@ -580,11 +575,8 @@ export const useRoomManagerStore = create<RoomManagerStoreState>()(
           };
           set({ activeRoom: updatedRoom });
           useAppStore.getState().setRoomState(updatedRoom);
-          if (data.state && data.state.updatedAt >= lastAppliedUpdatedAt) {
-            lastAppliedUpdatedAt = data.state.updatedAt;
-            useTimerStore
-              .getState()
-              .applyRemoteRoomState(data.state, { isHost: false });
+          if (data.state && data.state.updatedAt > lastAppliedUpdatedAt) {
+            followHost(data.state);
           }
         }
       } catch {
@@ -592,6 +584,39 @@ export const useRoomManagerStore = create<RoomManagerStoreState>()(
       }
 
       startTransports(room.id, participantId);
+    },
+
+    resumeHostedRoom: async (roomId) => {
+      const hosted = readHostedRoom();
+      if (!hosted || (roomId && roomId !== hosted.id)) return false;
+      if (get().activeRoom) return true;
+
+      const res = await fetch(
+        `/api/rooms/${encodeURIComponent(hosted.id)}`
+      ).catch(() => null);
+      if (res?.status === 404) {
+        writeHostedRoom(null);
+        return false;
+      }
+      if (!res?.ok) {
+        // Offline or busy: the room still exists, so keep the only proof of ownership
+        setTimeout(() => void get().resumeHostedRoom(roomId), RESUME_RETRY_MS);
+        return true;
+      }
+
+      const room = (await res.json()) as RoomRecord;
+      if (get().activeRoom) return true;
+      trackServerClock(room.serverNow);
+      const resumed: RoomRecord = {
+        ...room,
+        isHost: true,
+        participantsCount: Math.max(1, room.participantsCount ?? 1),
+      };
+      lastAppliedUpdatedAt = room.state.updatedAt;
+      set({ activeRoom: resumed, pendingJoinRoom: null, isHost: true });
+      useAppStore.getState().setRoomState(resumed);
+      startTransports(room.id, get().participantId);
+      return true;
     },
 
     dismissJoinPrompt: () => {
@@ -696,7 +721,9 @@ export const useRoomManagerStore = create<RoomManagerStoreState>()(
           participants?: number;
           participantsCount?: number;
           state?: RoomState;
+          serverNow?: number;
         };
+        trackServerClock(data.serverNow);
 
         const current = get().activeRoom;
         if (!current || current.id !== room.id) return;
@@ -722,10 +749,7 @@ export const useRoomManagerStore = create<RoomManagerStoreState>()(
           data.state &&
           data.state.updatedAt > lastAppliedUpdatedAt
         ) {
-          lastAppliedUpdatedAt = data.state.updatedAt;
-          useTimerStore
-            .getState()
-            .applyRemoteRoomState(data.state, { isHost: false });
+          followHost(data.state);
         }
       } catch {
         // Silently wait for next polling cycle
@@ -737,6 +761,8 @@ export const useRoomManagerStore = create<RoomManagerStoreState>()(
     resetRoomManagerForTest: () => {
       stopTransports();
       lastAppliedUpdatedAt = 0;
+      clockOffsetMs = 0;
+      writeHostedRoom(null);
       set({
         activeRoom: null,
         pendingJoinRoom: null,
@@ -773,13 +799,18 @@ export function useRoomManager(options?: { roomId?: string | null }) {
   const dismissJoinPrompt = useRoomManagerStore((s) => s.dismissJoinPrompt);
   const leaveRoom = useRoomManagerStore((s) => s.leaveRoom);
 
-  // Auto-fetch room preview when arriving via `/r/:id`
+  // Hosts get their own room back after a reload; everyone else previews `/r/:id`
   useEffect(() => {
-    if (!roomId) return;
-    const current = useRoomManagerStore.getState();
-    if (current.activeRoom?.id === roomId) return;
-    if (current.pendingJoinRoom?.id === roomId) return;
-    void fetchRoom(roomId);
+    const open = async () => {
+      const store = useRoomManagerStore.getState();
+      if (await store.resumeHostedRoom(roomId)) return;
+      if (!roomId) return;
+      const current = useRoomManagerStore.getState();
+      if (current.activeRoom?.id === roomId) return;
+      if (current.pendingJoinRoom?.id === roomId) return;
+      void fetchRoom(roomId);
+    };
+    void open();
   }, [roomId, fetchRoom]);
 
   // Automatically push timer state updates whenever the host clicks Play/Pause/Reset/Skip

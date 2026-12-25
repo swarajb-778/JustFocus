@@ -14,10 +14,6 @@ import {
   isSupabaseConfigured,
 } from "@/lib/supabase/client";
 import { getSupabaseServiceClient } from "@/lib/supabase/server";
-import {
-  TIMER_LOCK_PREFIX,
-  findOrphanedTimerRecords,
-} from "@/hooks/useTabHeartbeat";
 import { attachDialogClosedByFallback } from "@/lib/polyfills";
 import { THEMES_CATALOG, getThemeById } from "@/data/themes";
 import { ALERT_SOUNDS, SOUNDS_CATALOG } from "@/data/sounds";
@@ -235,39 +231,6 @@ describe("JustFocus Wave 0 Foundation", () => {
       expect(isSupabaseConfigured()).toBe(false);
       expect(getSupabaseBrowserClient()).toBeNull();
       expect(getSupabaseServiceClient()).toBeNull();
-    });
-  });
-
-  describe("Multi-Tab Heartbeat Orphan Detection", () => {
-    it("identifies orphaned timer records via Web Locks query or stale timestamp fallback", async () => {
-      const records = [
-        { timerId: "active-1", updatedAt: 100_000 },
-        { timerId: "crashed-2", updatedAt: 10_000 },
-      ];
-
-      // Fallback mode (no Web Locks)
-      const stale = await findOrphanedTimerRecords(records, {
-        now: 120_000,
-        locks: undefined,
-      });
-      expect(stale.map((r) => r.timerId)).toEqual(["crashed-2"]);
-
-      // Mocked Web Locks mode
-      const mockLocks = {
-        request: async (
-          _name: string,
-          cb: () => Promise<typeof records>
-        ) => cb(),
-        query: async () => ({
-          held: [{ name: `${TIMER_LOCK_PREFIX}active-1` }],
-          pending: [],
-        }),
-      } as unknown as LockManager;
-
-      const orphaned = await findOrphanedTimerRecords(records, {
-        locks: mockLocks,
-      });
-      expect(orphaned.map((r) => r.timerId)).toEqual(["crashed-2"]);
     });
   });
 

@@ -14,7 +14,8 @@ import {
   useEffectiveSettings,
   useSettingsStore,
 } from "@/store/useSettingsStore";
-import { useTasksCloudSync, useTasksStore } from "./useTasksStore";
+import { syncNow } from "@/features/sync";
+import { useTasksStore } from "./useTasksStore";
 import {
   formatFullSyncStamp,
   formatRelativeSyncTime,
@@ -83,8 +84,6 @@ function SettingsSwitchRow({
 }
 
 export function SettingsTasksPanel() {
-  useTasksCloudSync();
-
   const dialogTitleId = useId();
   const confirmDialogRef = useRef<HTMLDialogElement | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -98,7 +97,6 @@ export function SettingsTasksPanel() {
   const tasks = useTasksStore((s) => s.tasks);
   const syncState = useTasksStore((s) => s.syncState);
   const lastSyncedAt = useTasksStore((s) => s.lastSyncedAt);
-  const syncTasksNow = useTasksStore((s) => s.syncTasksNow);
   const clearAllTasks = useTasksStore((s) => s.clearAllTasks);
 
   const pomo = effectiveSettings.pomodorotimer;
@@ -192,7 +190,7 @@ export function SettingsTasksPanel() {
           <SettingsSwitchRow
             id="tasks-pin-list"
             label="Pin task list"
-            description="Keeps your list open in Focus mode."
+            description="Keeps your list open in Focus mode on larger screens."
             checked={pomo.pinTasks}
             onChange={(checked) =>
               setSetting("pomodorotimer", "pinTasks", checked)
@@ -359,7 +357,7 @@ export function SettingsTasksPanel() {
               </div>
               <button
                 type="button"
-                onClick={() => void syncTasksNow()}
+                onClick={() => void syncNow()}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-red-400/35 bg-red-500/15 px-3 py-1.5 text-xs font-medium text-red-200 transition-colors hover:bg-red-500/25"
               >
                 <RefreshCw className="size-3" aria-hidden="true" />
@@ -388,7 +386,7 @@ export function SettingsTasksPanel() {
               </div>
               <button
                 type="button"
-                onClick={() => void syncTasksNow()}
+                onClick={() => void syncNow()}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--jf-border-hover)] bg-white/6 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-white/12"
               >
                 <RefreshCw className="size-3" aria-hidden="true" />
