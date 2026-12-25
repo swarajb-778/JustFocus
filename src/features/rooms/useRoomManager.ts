@@ -271,15 +271,6 @@ export const useRoomManagerStore = create<RoomManagerStoreState>()(
           }),
         });
 
-        if (res.status === 429) {
-          set({
-            isCreating: false,
-            rateLimitUntil: Date.now() + RATE_LIMIT_BACKOFF_MS,
-            error: "Too many requests. Please wait a moment and try again.",
-          });
-          return null;
-        }
-
         if (!res.ok) {
           const errBody = (await res.json().catch(() => ({}))) as {
             error?: string;

@@ -113,6 +113,18 @@ describe("Shared Timer Rooms feature", () => {
     expect(after).toBeGreaterThanOrEqual(before + RATE_LIMIT_BACKOFF_MS - 50);
   });
 
+  it("tells the user why the server refused to open another room", async () => {
+    const error = "Too many rooms were created in the last hour.";
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ error }), { status: 429 })
+    );
+    expect(await useRoomManagerStore.getState().createRoom("Club")).toBeNull();
+    expect(useRoomManagerStore.getState()).toMatchObject({
+      isCreating: false,
+      error,
+    });
+  });
+
   it("renders RoomJoinModal with participant count, sound preview, and join/decline buttons", () => {
     const onJoin = vi.fn();
     const onDecline = vi.fn();

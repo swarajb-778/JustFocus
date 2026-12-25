@@ -38,7 +38,7 @@ export function ClearModeHint({ className = "" }: ClearModeHintProps) {
   return (
     <div
       data-clear-keep="true"
-      className={`pointer-events-none fixed inset-x-0 bottom-20 z-[var(--jf-z-toast)] flex flex-col items-center gap-2 px-4 ${className}`}
+      className={`pointer-events-none fixed inset-x-0 bottom-[calc(var(--jf-bottom-bar-height,3.5rem)+1.5rem)] z-[var(--jf-z-toast)] flex flex-col items-center gap-2 px-4 ${className}`}
     >
       {firstTimeHintVisible && (
         <div

@@ -17,10 +17,9 @@ import { notifyStatsUpdated } from "@/features/stats/useStatsStore";
 import { useTasksStore } from "@/features/tasks/useTasksStore";
 import { restoreTimer } from "@/features/timer/timerPersistence";
 import { useTimerStore } from "@/features/timer/useTimerStore";
-import { readJson } from "@/lib/storage";
+import { readJson, SYNC_META_KEY } from "@/lib/storage";
 import { DEFAULT_SETTINGS, useSettingsStore } from "@/store/useSettingsStore";
 
-export const SYNC_META_KEY = "justfocus_sync_v1";
 export const WORKSPACE_ARCHIVE_PREFIX = "justfocus_workspace_v1:";
 
 /** Personal entries that are neither synced nor kept in a store. */

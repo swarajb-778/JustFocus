@@ -200,23 +200,50 @@ function fireAllDoneConfetti(): void {
   }
 }
 
-/** Counts a task once per day, however often it is unchecked and rechecked. */
-async function recordTaskCompletionStat(
+/** Counts a task once per day, and not at all once it is unticked again that day. */
+async function countTask(
   taskUlid: string,
+  isDone: boolean,
   nowMs: number
 ): Promise<void> {
   const date = getLocalDateString(new Date(nowMs));
   const id = `task-${taskUlid}-${date}`;
-  if (await justFocusDb.getStat(id)) return;
+  const counted = await justFocusDb.getStat(id);
+  const wasDone = counted !== null && counted.duration > 0;
+  if (isDone === wasDone) return;
+
   await justFocusDb.putStat({
     id,
     date,
-    timestamp: nowMs,
-    duration: 1,
+    // The sync keeps the latest version, even if the other device's clock is ahead
+    timestamp: Math.max(nowMs, (counted?.timestamp ?? 0) + 1),
+    // Not deleted, because other devices would then bring it back
+    duration: isDone ? 1 : 0,
     type: "tasks",
   });
   notifyStatsUpdated();
-  useSessionStore.getState().recordTaskCompleted();
+  const session = useSessionStore.getState();
+  if (isDone) session.recordTaskCompleted(nowMs, taskUlid);
+  else session.recordTaskReopened(taskUlid);
+}
+
+let counting: Promise<void> = Promise.resolve();
+
+/** One after the other, or a quick double tap would read the count too early. */
+function queueTaskCount(taskUlid: string, isDone: boolean, nowMs: number): void {
+  const count = () => countTask(taskUlid, isDone, nowMs);
+  counting = counting.then(count, count);
+}
+
+/** Open again means not done: a task that was unticked or got an unfinished subtask. */
+function uncountReopened(
+  before: readonly TaskItem[],
+  after: readonly TaskItem[]
+): void {
+  const wasDone = new Set(before.filter((t) => t.completed).map((t) => t.ulid));
+  after
+    .filter((t) => !t.completed && wasDone.has(t.ulid))
+    .forEach((t) => queueTaskCount(t.ulid, false, Date.now()));
 }
 
 function arrayMoveImmutable<T>(items: readonly T[], from: number, to: number): T[] {
@@ -449,6 +476,7 @@ export const useTasksStore = create<TasksStoreState>()(
             collapsedParents: nextCollapsed,
           };
         });
+        uncountReopened(existing, get().tasks);
 
         if (created.name.trim().length > 0) {
           useAppStore.getState().completeChecklistItem("task");
@@ -519,6 +547,7 @@ export const useTasksStore = create<TasksStoreState>()(
             tasks: normalizeTaskList([...updated, created]),
           };
         });
+        uncountReopened(state.tasks, get().tasks);
 
         return created;
       },
@@ -613,8 +642,10 @@ export const useTasksStore = create<TasksStoreState>()(
 
         set({ tasks: nextTasks });
 
+        uncountReopened(prevTasks, nextTasks);
+
         if (nextCompleted) {
-          void recordTaskCompletionStat(target.ulid, now);
+          queueTaskCount(target.ulid, true, now);
 
           const nextEta = getTaskEtaSummary(nextTasks, false, 0, now);
           if (!prevEta.allDone && nextEta.allDone) {
@@ -771,6 +802,7 @@ export const useTasksStore = create<TasksStoreState>()(
             },
           };
         });
+        uncountReopened(state.tasks, get().tasks);
 
         return true;
       },
@@ -1101,6 +1133,7 @@ export const useTasksStore = create<TasksStoreState>()(
               [targetParentUlid]: false,
             },
           }));
+          uncountReopened(state.tasks, get().tasks);
         }
       },
 

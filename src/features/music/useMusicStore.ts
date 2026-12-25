@@ -1,7 +1,7 @@
 "use client";
 
 import { create } from "zustand";
-import { parseMusicEmbedUrl } from "@/data/music";
+import { isSoundCloudShortLink, parseMusicEmbedUrl } from "@/data/music";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import type { MusicFavorite } from "@/types";
 import {
@@ -89,8 +89,9 @@ export const useMusicStore = create<MusicStoreState>()((set, get) => ({
     const parsed = parseMusicEmbedUrl(trimmed);
     if (!parsed) {
       set({
-        customUrlError:
-          "Unsupported link. Try Spotify, YouTube, Apple Music, SoundCloud, or Amazon Music.",
+        customUrlError: isSoundCloudShortLink(trimmed)
+          ? "Couldn't open this SoundCloud link. Check your connection, or paste the full soundcloud.com link."
+          : "Unsupported link. Try Spotify, YouTube, Apple Music, SoundCloud, or Amazon Music.",
       });
       return null;
     }

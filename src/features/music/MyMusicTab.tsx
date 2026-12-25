@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { Check, Heart, Link2, Play, Trash2, X } from "lucide-react";
+import { expandSoundCloudShortLink, isSoundCloudShortLink } from "@/data/music";
 import { useEffectiveSettings } from "@/store/useSettingsStore";
 import {
   MAX_FAVORITE_NAME_LENGTH,
@@ -48,9 +49,14 @@ export function MyMusicTab() {
       )
     : false;
 
-  const handleSubmitUrl = (event: FormEvent) => {
+  const handleSubmitUrl = async (event: FormEvent) => {
     event.preventDefault();
-    const resolved = loadCustomUrl(customUrlInput);
+    const fullLink = isSoundCloudShortLink(customUrlInput)
+      ? await expandSoundCloudShortLink(customUrlInput)
+      : null;
+    // Something else was typed or chosen while SoundCloud was looking the link up
+    if (useMusicStore.getState().customUrlInput !== customUrlInput) return;
+    const resolved = loadCustomUrl(fullLink ?? customUrlInput);
     if (resolved) {
       setIsNamingFavorite(false);
     }

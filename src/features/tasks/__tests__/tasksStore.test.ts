@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import confetti from "canvas-confetti";
 import { justFocusDb } from "@/db/indexedDb";
+import { useSessionStore } from "@/features/sessions/useSessionManager";
+import { aggregateStats } from "@/features/stats/focusScore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useAppStore } from "@/store/useAppStore";
 import {
@@ -255,6 +257,108 @@ describe("useTasksStore — ULID CRUD, Subtasks, ETAs, Later & Drag Reorder", ()
     confettiMock.mockClear();
     useTasksStore.getState().toggleComplete(laterTask.ulid);
     expect(confettiMock).not.toHaveBeenCalled();
+  });
+
+  describe("a task that is unticked again", () => {
+    const {
+      addTask,
+      addSubtask,
+      addTaskAfter,
+      indentToSubtask,
+      reorderTasks,
+      toggleComplete,
+    } = useTasksStore.getState();
+    const expectDoneToday = (count: number) =>
+      vi.waitFor(async () =>
+        expect(aggregateStats(await justFocusDb.getAllStats()).tasksCompleted).toBe(count)
+      );
+
+    it("no longer counts as done today, in the statistics or in the session", async () => {
+      useSessionStore.getState().resetSessionStore();
+      useSessionStore.getState().ensureSession();
+      const doneInSession = () =>
+        useSessionStore.getState().activeSession?.tasksCompleted;
+      const task = addTask({ name: "Report" });
+
+      toggleComplete(task.ulid);
+      await expectDoneToday(1);
+      expect(doneInSession()).toBe(1);
+
+      toggleComplete(task.ulid);
+      await expectDoneToday(0);
+      expect(doneInSession()).toBe(0);
+
+      toggleComplete(task.ulid);
+      await expectDoneToday(1);
+      expect(doneInSession()).toBe(1);
+    });
+
+    it("is not counted after a quick double tap either", async () => {
+      const task = addTask({ name: "Report" });
+      const other = addTask({ name: "Mail" });
+      toggleComplete(task.ulid);
+      toggleComplete(task.ulid);
+      toggleComplete(other.ulid);
+      await expectDoneToday(1);
+      expect(await justFocusDb.getAllStats()).toContainEqual(
+        expect.objectContaining({ id: expect.stringContaining(task.ulid), duration: 0 })
+      );
+    });
+
+    it("wins over a tick from a device whose clock is ahead", async () => {
+      const task = addTask({ name: "Report" });
+      toggleComplete(task.ulid);
+      await expectDoneToday(1);
+      const [ticked] = await justFocusDb.getAllStats();
+      const ahead = { ...ticked, timestamp: ticked.timestamp + 300_000 };
+      await justFocusDb.putStat(ahead);
+
+      toggleComplete(task.ulid);
+      await expectDoneToday(0);
+      const [unticked] = await justFocusDb.getAllStats();
+      expect(unticked.timestamp).toBeGreaterThan(ahead.timestamp);
+    });
+
+    it.each<[string, (parentUlid: string, stepUlid: string) => void]>([
+      ["a new step", (parentUlid) => addSubtask(parentUlid, { name: "Step" })],
+      ["Enter after its last step", (_, stepUlid) => addTaskAfter(stepUlid)],
+      ["indenting the task below", () => indentToSubtask(addTask({ name: "Step" }).ulid)],
+      [
+        "a step dragged over from another task",
+        (_, stepUlid) => {
+          const other = addTask({ name: "Other" });
+          reorderTasks(addSubtask(other.ulid, { name: "Step" })!.ulid, stepUlid);
+        },
+      ],
+    ])("is uncounted as well when it is reopened by %s", async (_how, reopen) => {
+      const parent = addTask({ name: "Report" });
+      const step = addSubtask(parent.ulid, { name: "Draft" })!;
+      toggleComplete(parent.ulid);
+      await expectDoneToday(1);
+
+      reopen(parent.ulid, step.ulid);
+      const { tasks } = useTasksStore.getState();
+      expect(tasks.find((t) => t.ulid === parent.ulid)?.completed).toBe(false);
+      await expectDoneToday(0);
+    });
+
+    it("stays counted when it is deleted instead", async () => {
+      const task = addTask({ name: "Report" });
+      const other = addTask({ name: "Mail" });
+      toggleComplete(task.ulid);
+      useTasksStore.getState().deleteTask(task.ulid);
+      toggleComplete(other.ulid);
+      await expectDoneToday(2);
+    });
+
+    it("also uncounts the parent task that is no longer complete", async () => {
+      const parent = addTask({ name: "Report" });
+      const step = addSubtask(parent.ulid, { name: "Draft" })!;
+      toggleComplete(parent.ulid);
+      await expectDoneToday(1);
+      toggleComplete(step.ulid);
+      await expectDoneToday(0);
+    });
   });
 
   it("reorders tasks within Today, within Later, and across the Later bar keeping subtasks attached", () => {

@@ -307,7 +307,10 @@ export function useClearMode(options?: UseClearModeOptions): {
       lastActivityRef.current = Date.now();
       if (!activeRef.current) return;
       applyClearState(false);
-      if (event.type === "pointerdown") ignoreTapOnHiddenControls();
+      if (event.type !== "pointerdown") return;
+      // On a phone the hint would now lie on top of the buttons it talks about
+      useClearModeUiStore.getState().dismissFirstTimeHint();
+      ignoreTapOnHiddenControls();
     };
 
     for (const eventName of CLEAR_MODE_ACTIVITY_EVENTS) {

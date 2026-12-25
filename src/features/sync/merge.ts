@@ -96,7 +96,16 @@ export function mergeNote(base: string, local: string, remote: string): string {
   return `${local}<p></p>${remote}`;
 }
 
-/** Stat rows only ever grow (partial credit), so the longer duration wins. */
+/**
+ * Focus time only ever grows (partial credit), so there the longer duration wins.
+ * A task flips between done (1) and unticked again (0), so there the latest change does.
+ */
+function supersedes(a: FocusStatRecord, b: FocusStatRecord): boolean {
+  return a.type === "tasks"
+    ? a.timestamp > b.timestamp
+    : a.duration > b.duration;
+}
+
 export function diffStats(
   local: readonly FocusStatRecord[],
   remote: ReadonlyMap<string, FocusStatRecord>
@@ -110,11 +119,12 @@ export function diffStats(
     toInsert: local.filter((stat) => !remote.has(stat.id)),
     toUpdate: local.filter((stat) => {
       const other = remote.get(stat.id);
-      return other !== undefined && stat.duration > other.duration;
+      return other !== undefined && supersedes(stat, other);
     }),
-    toPull: Array.from(remote.values()).filter(
-      (stat) => stat.duration > (localById.get(stat.id)?.duration ?? -1)
-    ),
+    toPull: Array.from(remote.values()).filter((stat) => {
+      const mine = localById.get(stat.id);
+      return mine === undefined || supersedes(stat, mine);
+    }),
   };
 }
 

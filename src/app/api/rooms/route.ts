@@ -14,6 +14,7 @@ import {
   jsonError,
   readJsonBody,
 } from "@/app/api/_lib/http";
+import { refuseIfTooMany } from "@/app/api/_lib/creationLimit";
 import { createOwnerToken } from "@/app/api/_lib/ownerToken";
 import type { RoomState, TimerMode } from "@/types";
 
@@ -49,12 +50,16 @@ export async function POST(request: Request) {
   };
 
   const database = await getApiDatabase();
+  const userId = database ? await getSignedInUserId() : null;
+  const refusal = await refuseIfTooMany({ request, table: "rooms", database, userId });
+  if (refusal) return refusal;
+
   if (database) {
     const { data, error } = await database.client
       .from("rooms")
       .insert({
         id,
-        host_id: await getSignedInUserId(),
+        host_id: userId,
         name,
         mode,
         options,
