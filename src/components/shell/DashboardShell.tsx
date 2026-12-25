@@ -546,15 +546,17 @@ export function DashboardShell({
         )}
       </header>
 
-      {/* 4. Center Hero Stage (shifts smoothly right when Tasks is pinned in Focus mode) */}
+      {/* 4. Center Hero Stage (shifts smoothly right when Tasks is pinned in Focus mode).
+             A container, because clocks limit their size to its width (`cqi`) */}
       <main
         data-slot="hero"
-        className={`relative z-[var(--jf-z-stage)] flex flex-1 flex-col items-center justify-center px-6 py-8 transition-[padding] duration-300 ease-[var(--jf-ease-standard)] ${
+        className={`@container relative z-[var(--jf-z-stage)] flex flex-1 flex-col items-center justify-center px-6 py-8 transition-[padding] duration-300 ease-[var(--jf-ease-standard)] ${
           pinTasksActive ? "lg:pl-[380px]" : ""
         }`}
       >
         <div className="jf-stage-scalable flex w-full max-w-4xl flex-col items-center justify-center text-center">
-          {slots?.hero ?? (
+          {/* Not on the server: it doesn't know the visitor's clock style, size and name */}
+          {slots?.hero ?? (mounted && (
             <>
               {activeMode === "home" && <HomeClockHero />}
               {activeMode === "focus" && (
@@ -568,7 +570,7 @@ export function DashboardShell({
                 <span className="sr-only">Ambient scene active</span>
               )}
             </>
-          )}
+          ))}
         </div>
       </main>
 

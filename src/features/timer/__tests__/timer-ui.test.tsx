@@ -97,6 +97,25 @@ describe("JustFocus Timer Visual Styles, Hero, Ambient Mini & Settings Panel", (
       }
     });
 
+    it("limits the timer by the width of its row, so that hours fit on a phone", () => {
+      for (const timerStyle of ["default", "flip"] as const) {
+        const { unmount } = render(
+          <TimerDisplay
+            displaySeconds={5400}
+            progress={0}
+            timerStyle={timerStyle}
+            clockFont="Default"
+            clockScale={1.8}
+            flipTheme="black"
+            showNumericTimer
+            showProgress={false}
+          />
+        );
+        expect(screen.getByRole("timer").getAttribute("style")).toContain("cqi");
+        unmount();
+      }
+    });
+
     it("renders both static and dynamic 4-stage TimerTallyRow indicators", () => {
       const { rerender } = render(
         <TimerTallyRow tallyId="dots" completedCount={2} />

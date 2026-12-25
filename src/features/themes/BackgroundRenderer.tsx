@@ -1,17 +1,30 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { DashboardMode } from "@/types";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useAppStore } from "@/store/useAppStore";
-import { useEffectiveSettings } from "@/store/useSettingsStore";
+import { useEffectiveSettings, useSettingsStore } from "@/store/useSettingsStore";
 import { justFocusDb } from "@/db/indexedDb";
+import { PLAIN_BACKDROP, getFirstPaint, saveFirstPaint } from "./firstPaint";
 import {
   GRAIN_OVERLAY_DATA_URI,
+  getPhotoUrl,
+  getPlainBackground,
+  getScrim,
   resolveEffectiveTheme,
 } from "./themeUtils";
 import { WebGLGradientCanvas } from "./WebGLGradientCanvas";
 import { AnimatedSceneCanvas } from "./AnimatedSceneCanvas";
+
+const FADE_MS = 500;
+const noSubscription = () => () => {};
 
 export interface BackgroundRendererProps {
   /** Optional mode override (defaults to active `useAppStore().dashboardMode`). */
@@ -32,6 +45,13 @@ export function BackgroundRenderer({
 }: BackgroundRendererProps) {
   const storeMode = useAppStore((s) => s.dashboardMode);
   const effectiveSettings = useEffectiveSettings();
+  // False on the server and while React takes over its page: the visitor's theme isn't
+  // known then, and only the backdrop is drawn, which the page head has already set.
+  const isLoaded = useSyncExternalStore(
+    noSubscription,
+    () => true,
+    () => false
+  );
 
   const activeMode = modeOverride ?? storeMode;
   const noAnimatedThemes = effectiveSettings.extras.noAnimatedThemes;
@@ -70,7 +90,11 @@ export function BackgroundRenderer({
     void justFocusDb
       .getCustomTheme(uploadId)
       .then((record) => {
-        if (cancelled || !record) return;
+        if (cancelled) return;
+        if (!record) {
+          setImageFailed(!uploadThumb);
+          return;
+        }
         if (record.blob && typeof URL.createObjectURL === "function") {
           objectUrl = URL.createObjectURL(record.blob);
           setUploadImageSrc(objectUrl);
@@ -92,48 +116,39 @@ export function BackgroundRenderer({
 
   // Synchronize light/dark stage foreground tone onto <html>
   useEffect(() => {
-    if (previewMode || typeof document === "undefined") return;
+    if (previewMode || !isLoaded) return;
     document.documentElement.dataset.themeTone = resolved.isLight
       ? "light"
       : "dark";
-  }, [previewMode, resolved.isLight]);
+  }, [previewMode, isLoaded, resolved.isLight]);
 
-  // Determine Layer 1 (`#bg-image`) CSS background & optional raster image URL
-  const baseBackdropStyle = useMemo<string>(() => {
-    if (resolved.kind === "flip") {
-      return resolved.flipTheme.bg;
-    }
-    if (resolved.kind === "catalog") {
-      return (
-        resolved.theme.gradient ??
-        resolved.theme.background ??
-        resolved.theme.fallbackGradient
-      );
-    }
-    return resolved.fallbackGradient;
-  }, [resolved]);
+  // The page head of the next visit shows this before any of our code has loaded. Only
+  // the user's own settings count, not those of a shared room or setup.
+  const { homeTheme, focusTheme, ambientTheme, themes, customBackgrounds } =
+    useSettingsStore((s) => s.settings);
+  const randomTheme = useSettingsStore((s) => s.settings.extras.randomTheme);
+  useEffect(() => {
+    if (previewMode || !isLoaded) return;
+    saveFirstPaint(useSettingsStore.getState().settings);
+  }, [
+    previewMode,
+    isLoaded,
+    homeTheme,
+    focusTheme,
+    ambientTheme,
+    themes,
+    customBackgrounds,
+    randomTheme,
+  ]);
 
-  const activeImageUrl = useMemo<string | null>(() => {
-    if (resolved.kind === "upload") {
-      return uploadImageSrc;
-    }
-    if (resolved.kind === "youtube") {
-      return resolved.thumbnailUrl;
-    }
-    if (resolved.kind === "catalog") {
-      if (
-        resolved.theme.type === "image" ||
-        resolved.theme.type === "animated-scene"
-      ) {
-        return resolved.theme.imageUrl ?? null;
-      }
-    }
-    return null;
-  }, [resolved, uploadImageSrc]);
+  const activeImageUrl =
+    resolved.kind === "upload" ? uploadImageSrc : getPhotoUrl(resolved);
+  const isPhotoTheme = resolved.kind === "upload" || activeImageUrl !== null;
 
   const imgRef = useRef<HTMLImageElement | null>(null);
   const [imageLoaded, setImageLoaded] = useState(false);
   const [imageFailed, setImageFailed] = useState(false);
+  const showPlainBackground = !isPhotoTheme || imageFailed;
 
   useEffect(() => {
     setImageFailed(false);
@@ -144,6 +159,21 @@ export function BackgroundRenderer({
       setImageLoaded(false);
     }
   }, [activeImageUrl]);
+
+  // What is on screen now is what the next theme's photo will fade in over
+  const { backdrop, scrim: backdropScrim } = useMemo(
+    () => getFirstPaint(resolved),
+    [resolved]
+  );
+  const nextBackdrop = imageFailed ? getPlainBackground(resolved) : backdrop;
+  const isSettled = isLoaded && (showPlainBackground || imageLoaded);
+  useEffect(() => {
+    if (previewMode || !isSettled) return;
+    const timer = window.setTimeout(() => {
+      document.documentElement.style.setProperty("--jf-backdrop", nextBackdrop);
+    }, FADE_MS);
+    return () => window.clearTimeout(timer);
+  }, [previewMode, isSettled, nextBackdrop]);
 
   const showGrain = resolved.kind === "catalog" && Boolean(resolved.theme.grain);
   const showWebGL =
@@ -157,15 +187,7 @@ export function BackgroundRenderer({
   const showYouTube =
     resolved.kind === "youtube" && !noAnimatedThemes && !prefersReducedMotion;
 
-  // Calibrated contrast scrim: dark veil for dark/photo themes, airy soft veil for bright pastels
-  const scrimBackground = useMemo<string | null>(() => {
-    if (resolved.overlayOpacity <= 0) return null;
-    if (resolved.isLight) {
-      const softAlpha = Math.min(0.28, resolved.overlayOpacity * 0.45);
-      return `rgba(255, 255, 255, ${softAlpha.toFixed(3)})`;
-    }
-    return `rgba(5, 5, 12, ${resolved.overlayOpacity.toFixed(3)})`;
-  }, [resolved.isLight, resolved.overlayOpacity]);
+  const scrimBackground = getScrim(resolved);
 
   return (
     <div
@@ -176,93 +198,127 @@ export function BackgroundRenderer({
       aria-hidden="true"
       className={`pointer-events-none relative h-full w-full overflow-hidden select-none ${className}`}
     >
-      {/* Layer 1: #bg-image — Instant CSS/fallbackGradient backdrop + async raster photo + grain */}
+      {/* Layer 0: what was on screen last, on this visit or the one before */}
       <div
-        id={previewMode ? undefined : "bg-image"}
-        className="absolute inset-0 h-full w-full transition-[background] duration-500"
-        style={{ background: baseBackdropStyle }}
-      >
-        {activeImageUrl && !imageFailed && (
-          <img
-            ref={imgRef}
-            src={activeImageUrl}
-            alt=""
-            decoding="async"
-            fetchPriority={previewMode ? "auto" : "high"}
-            onLoad={() => setImageLoaded(true)}
-            onError={() => {
-              setImageFailed(true);
-              setImageLoaded(false);
-            }}
-            className={`h-full w-full object-cover object-center transition-opacity duration-500 ${
-              imageLoaded ? "opacity-100" : "opacity-0"
-            }`}
-          />
-        )}
-
-        {showGrain && (
-          <div
-            className="absolute inset-0 opacity-[0.08] mix-blend-overlay"
-            style={{ backgroundImage: GRAIN_OVERLAY_DATA_URI }}
-          />
-        )}
-      </div>
-
-      {/* Layer 2: #bg-canvas — WebGL2/WebGL1 Simplex Noise Mesh OR 2D Particle Scene */}
-      {showWebGL && resolved.kind === "catalog" && resolved.theme.shaderColors && (
+        data-layer="backdrop"
+        className="absolute inset-0"
+        style={{
+          background: previewMode
+            ? PLAIN_BACKDROP
+            : `var(--jf-backdrop, ${backdrop})`,
+        }}
+      />
+      {!isLoaded && (
         <div
-          id={previewMode ? undefined : "bg-canvas"}
-          className="absolute inset-0 h-full w-full"
-        >
-          <WebGLGradientCanvas
-            colors={resolved.theme.shaderColors}
-            fallbackGradient={
-              resolved.theme.gradient ?? resolved.theme.fallbackGradient
-            }
-            paused={noAnimatedThemes}
-          />
-        </div>
-      )}
-
-      {showAnimatedScene &&
-        resolved.kind === "catalog" &&
-        resolved.theme.effect && (
-          <div
-            id={previewMode ? undefined : "bg-canvas"}
-            className="absolute inset-0 h-full w-full"
-          >
-            <AnimatedSceneCanvas
-              effect={resolved.theme.effect}
-              paused={noAnimatedThemes}
-            />
-          </div>
-        )}
-
-      {/* Layer 3: #bg-youtube — Muted looping non-interactive YouTube backdrop */}
-      {showYouTube && resolved.kind === "youtube" && !previewMode && (
-        <div
-          id="bg-youtube"
-          className="pointer-events-none absolute inset-0 overflow-hidden"
-        >
-          <iframe
-            src={resolved.embedUrl}
-            title={`${resolved.displayName} background video`}
-            tabIndex={-1}
-            aria-hidden="true"
-            allow="autoplay; encrypted-media; picture-in-picture"
-            referrerPolicy="strict-origin-when-cross-origin"
-            className="pointer-events-none absolute top-1/2 left-1/2 aspect-video min-h-[112%] min-w-[112%] -translate-x-1/2 -translate-y-1/2 border-0"
-          />
-        </div>
-      )}
-
-      {/* Layer 4: Calibrated Dark / Light Scrim Overlay */}
-      {scrimBackground && (
-        <div
-          data-layer="scrim"
-          className="absolute inset-0 transition-colors duration-300"
-          style={{ backgroundColor: scrimBackground }}
+          className="absolute inset-0"
+          style={{
+            backgroundColor: `var(--jf-backdrop-scrim, ${backdropScrim})`,
+          }}
         />
+      )}
+
+      {isLoaded && (
+        <>
+          {/* Layer 1: #bg-image — color, gradient or photo + grain. A photo's substitute gradient
+              looks like another theme, so it is only shown when the photo can't be loaded. */}
+          <div
+            id={previewMode ? undefined : "bg-image"}
+            className="absolute inset-0 h-full w-full transition-[background] duration-500"
+            style={{
+              background: showPlainBackground
+                ? getPlainBackground(resolved)
+                : undefined,
+            }}
+          >
+            {activeImageUrl && !imageFailed && (
+              <img
+                ref={imgRef}
+                src={activeImageUrl}
+                alt=""
+                decoding="async"
+                fetchPriority={previewMode ? "auto" : "high"}
+                onLoad={() => setImageLoaded(true)}
+                onError={() => {
+                  setImageFailed(true);
+                  setImageLoaded(false);
+                }}
+                // No fade in the settings: iPhones draw a photo in the wrong place that is still
+                // fading when the dialog around it has finished opening
+                className={`h-full w-full object-cover object-center ${
+                  previewMode
+                    ? ""
+                    : `transition-opacity duration-500 ${
+                        imageLoaded ? "opacity-100" : "opacity-0"
+                      }`
+                }`}
+              />
+            )}
+
+            {showGrain && (
+              <div
+                className="absolute inset-0 opacity-[0.08] mix-blend-overlay"
+                style={{ backgroundImage: GRAIN_OVERLAY_DATA_URI }}
+              />
+            )}
+          </div>
+
+          {/* Layer 2: #bg-canvas — WebGL2/WebGL1 Simplex Noise Mesh OR 2D Particle Scene */}
+          {showWebGL && resolved.kind === "catalog" && resolved.theme.shaderColors && (
+            <div
+              id={previewMode ? undefined : "bg-canvas"}
+              className="absolute inset-0 h-full w-full"
+            >
+              <WebGLGradientCanvas
+                colors={resolved.theme.shaderColors}
+                fallbackGradient={
+                  resolved.theme.gradient ?? resolved.theme.fallbackGradient
+                }
+                paused={noAnimatedThemes}
+              />
+            </div>
+          )}
+
+          {showAnimatedScene &&
+            resolved.kind === "catalog" &&
+            resolved.theme.effect && (
+              <div
+                id={previewMode ? undefined : "bg-canvas"}
+                className="absolute inset-0 h-full w-full"
+              >
+                <AnimatedSceneCanvas
+                  effect={resolved.theme.effect}
+                  paused={noAnimatedThemes}
+                />
+              </div>
+            )}
+
+          {/* Layer 3: #bg-youtube — Muted looping non-interactive YouTube backdrop */}
+          {showYouTube && resolved.kind === "youtube" && !previewMode && (
+            <div
+              id="bg-youtube"
+              className="pointer-events-none absolute inset-0 overflow-hidden"
+            >
+              <iframe
+                src={resolved.embedUrl}
+                title={`${resolved.displayName} background video`}
+                tabIndex={-1}
+                aria-hidden="true"
+                allow="autoplay; encrypted-media; picture-in-picture"
+                referrerPolicy="strict-origin-when-cross-origin"
+                className="pointer-events-none absolute top-1/2 left-1/2 aspect-video min-h-[112%] min-w-[112%] -translate-x-1/2 -translate-y-1/2 border-0"
+              />
+            </div>
+          )}
+
+          {/* Layer 4: Calibrated Dark / Light Scrim Overlay */}
+          {scrimBackground && (
+            <div
+              data-layer="scrim"
+              className="absolute inset-0 transition-colors duration-300"
+              style={{ backgroundColor: scrimBackground }}
+            />
+          )}
+        </>
       )}
     </div>
   );

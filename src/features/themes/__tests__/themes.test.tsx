@@ -1,3 +1,4 @@
+import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -11,11 +12,17 @@ import {
 import { THEMES_CATALOG } from "@/data/themes";
 import {
   DEFAULT_SETTINGS,
+  SETTINGS_STORAGE_KEY,
   mergeWithDefaultSettings,
   useSettingsStore,
 } from "@/store/useSettingsStore";
 import { useAppStore } from "@/store/useAppStore";
 import { justFocusDb } from "@/db/indexedDb";
+import {
+  FIRST_PAINT_SCRIPT,
+  PLAIN_BACKDROP,
+  saveFirstPaint,
+} from "@/features/themes/firstPaint";
 import {
   AnimatedSceneCanvas,
   BackgroundRenderer,
@@ -674,6 +681,150 @@ describe("JustFocus Wave 1A — Themes & WebGL Background Engine", () => {
       );
       expect(iframe?.getAttribute("tabindex")).toBe("-1");
       expect(iframe?.getAttribute("aria-hidden")).toBe("true");
+    });
+  });
+
+  describe("while a page or a picture is still loading", () => {
+    const root = document.documentElement;
+    const backdrop = () => root.style.getPropertyValue("--jf-backdrop");
+    const photoOf = (id: string) => THEMES_CATALOG.find((t) => t.id === id)!.imageUrl!;
+
+    /** What the browser does with the page head, before it draws anything. */
+    const openPage = (path: string) => {
+      root.removeAttribute("style");
+      root.dataset.themeTone = "dark";
+      window.history.replaceState(null, "", path);
+      new Function(FIRST_PAINT_SCRIPT)();
+    };
+
+    beforeEach(() => root.removeAttribute("style"));
+    afterEach(() => {
+      root.removeAttribute("style");
+      window.history.replaceState(null, "", "/");
+      vi.useRealTimers();
+    });
+
+    it("the server sends no theme, because it can't know the visitor's", () => {
+      const html = renderToString(<BackgroundRenderer modeOverride="home" />);
+      expect(html).toContain("var(--jf-backdrop,");
+      expect(html).not.toMatch(/bg-image|bg-canvas|<img/);
+    });
+
+    it("the page head shows each page's own theme before anything is drawn", () => {
+      saveFirstPaint(
+        mergeWithDefaultSettings({
+          homeTheme: { homeTheme: "FujiConvenience" },
+          focusTheme: { focusTheme: "white" },
+          ambientTheme: { ambientTheme: "custom|black" },
+        })
+      );
+      openPage("/");
+      expect(backdrop()).toContain(photoOf("FujiConvenience"));
+      expect(root.style.getPropertyValue("--jf-backdrop-scrim")).toMatch(/^rgba/);
+      expect(root.dataset.themeTone).toBe("dark");
+
+      for (const path of ["/focus", "/r/abc", "/p/abc"]) {
+        openPage(path);
+        expect(root.dataset.themeTone).toBe("light");
+      }
+      openPage("/ambient");
+      expect(backdrop()).not.toContain("url(");
+    });
+
+    it("starts plain when the theme can't be known yet, but not for a new visitor", () => {
+      window.localStorage.clear();
+      openPage("/");
+      expect(backdrop()).toBe("");
+
+      window.localStorage.setItem(SETTINGS_STORAGE_KEY, "{}");
+      openPage("/");
+      expect(backdrop()).toBe(PLAIN_BACKDROP);
+
+      const random = mergeWithDefaultSettings({ extras: { randomTheme: "all" } });
+      saveFirstPaint(random);
+      openPage("/");
+      expect(backdrop()).toBe(PLAIN_BACKDROP);
+    });
+
+    it("never shows a photo theme's substitute gradient unless the photo fails", () => {
+      useSettingsStore.getState().setModeTheme("home", "FujiConvenience");
+      const { container } = render(<BackgroundRenderer />);
+      const layer = container.querySelector<HTMLElement>("#bg-image")!;
+      expect(layer.style.background).toBe("");
+
+      vi.useFakeTimers();
+      fireEvent.error(layer.querySelector("img")!);
+      expect(layer.style.background).toContain("linear-gradient");
+      // The next photo then fades in over the gradient, not over the missing photo
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(backdrop()).toContain("linear-gradient");
+    });
+
+    it("uses the gradient when an uploaded photo isn't on this device", async () => {
+      useSettingsStore.getState().setModeTheme("home", "upload|MISSING");
+      const { container } = render(<BackgroundRenderer />);
+      const layer = container.querySelector<HTMLElement>("#bg-image")!;
+      await waitFor(() => expect(layer.style.background).toContain("gradient"));
+    });
+
+    it("draws a theme even if the saved settings could not be read", () => {
+      useSettingsStore.setState({ hasHydrated: false });
+      const { container } = render(<BackgroundRenderer />);
+      expect(container.querySelector("#bg-image")).not.toBeNull();
+      useSettingsStore.setState({ hasHydrated: true });
+    });
+
+    it("remembers a new theme at once, and isn't bothered by other settings", () => {
+      render(<BackgroundRenderer />);
+      const remembered = () => window.localStorage.getItem("justfocus_first_paint_v1");
+      act(() => useSettingsStore.getState().setModeTheme("focus", "FujiConvenience"));
+      expect(remembered()).toContain(photoOf("FujiConvenience"));
+
+      window.localStorage.removeItem("justfocus_first_paint_v1");
+      act(() => useSettingsStore.getState().setSetting("clock", "showSeconds", true));
+      expect(remembered()).toBeNull();
+    });
+
+    it("doesn't remember the theme of a shared room or setup as the user's own", () => {
+      useSettingsStore.getState().applyPresetOverlay({
+        homeTheme: { homeTheme: "FujiConvenience" },
+      });
+      render(<BackgroundRenderer />);
+      openPage("/");
+      expect(backdrop()).not.toBe("");
+      expect(backdrop()).not.toContain(photoOf("FujiConvenience"));
+    });
+
+    it("fades a newly chosen photo in over what was on screen before", () => {
+      vi.useFakeTimers();
+      useSettingsStore.getState().setModeTheme("home", "FujiConvenience");
+      const { container } = render(<BackgroundRenderer />);
+      const finishLoading = () => {
+        fireEvent.load(container.querySelector("#bg-image img")!);
+        act(() => {
+          vi.advanceTimersByTime(1000);
+        });
+      };
+      finishLoading();
+      expect(backdrop()).toContain(photoOf("FujiConvenience"));
+
+      act(() => useSettingsStore.getState().setModeTheme("home", "LofiCafe"));
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(backdrop()).toContain(photoOf("FujiConvenience"));
+      finishLoading();
+      expect(backdrop()).toContain(photoOf("LofiCafe"));
+    });
+
+    it("draws the settings preview without a fade, which iPhones put in the wrong place", () => {
+      const { container } = render(
+        <BackgroundRenderer previewMode themeIdOverride="FujiConvenience" />
+      );
+      const photo = container.querySelector("img")!;
+      expect(photo.className).not.toMatch(/opacity|transition/);
     });
   });
 

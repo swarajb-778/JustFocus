@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { ClockFontConfig, ClockScale, FlipThemeId } from "@/types";
 import { FLIP_CLOCK_THEMES_BY_ID } from "@/data/tallies";
 
@@ -13,8 +13,24 @@ export interface FlipClockDisplayProps {
   themeId: FlipThemeId;
   scale: ClockScale;
   fontConfig?: ClockFontConfig;
-  compact?: boolean;
 }
+
+/** Full size of a card, and how big its digits and the colons are compared to it. */
+const CARD_SIZES: Record<ClockScale, string> = {
+  1: "[--card:6rem] [--digits:0.5] [--colon:0.3125] sm:[--card:8rem] sm:[--digits:0.5625] sm:[--colon:0.375]",
+  1.35: "[--card:7rem] [--digits:0.536] [--colon:0.321] sm:[--card:10rem] sm:[--digits:0.6] sm:[--colon:0.375]",
+  1.8: "[--card:9rem] [--digits:0.5] [--colon:0.333] sm:[--card:12rem] sm:[--digits:0.625] sm:[--colon:0.375]",
+};
+
+/** The most of its row a card may take up, so that phones show the whole clock. */
+const SHARE_OF_THREE: Record<ClockScale, string> = {
+  1: "21cqi",
+  1.35: "24cqi",
+  1.8: "27cqi",
+};
+const SHARE_OF_TWO = "42cqi";
+
+const CARD_SIZE = "min(var(--card), var(--fit))";
 
 interface FlipCardUnitProps {
   value: string;
@@ -27,8 +43,6 @@ interface FlipCardUnitProps {
   accent: string;
   fontFamily?: string;
   fontWeight?: number;
-  sizeClass: string;
-  textSizeClass: string;
 }
 
 function FlipCardUnit({
@@ -42,8 +56,6 @@ function FlipCardUnit({
   accent,
   fontFamily,
   fontWeight,
-  sizeClass,
-  textSizeClass,
 }: FlipCardUnitProps) {
   const prevRef = useRef(value);
   const [flipping, setFlipping] = useState(false);
@@ -62,8 +74,10 @@ function FlipCardUnit({
     <div
       data-testid={`flip-card-${label}`}
       aria-label={`${value} ${label}`}
-      className={`relative select-none overflow-hidden rounded-2xl shadow-[0_14px_34px_rgba(0,0,0,0.34)] ${sizeClass}`}
+      className="relative select-none overflow-hidden rounded-2xl shadow-[0_14px_34px_rgba(0,0,0,0.34)]"
       style={{
+        width: CARD_SIZE,
+        height: CARD_SIZE,
         backgroundColor: cardBg,
         perspective: "600px",
       }}
@@ -94,12 +108,13 @@ function FlipCardUnit({
 
       {/* Digits */}
       <span
-        className={`relative z-10 flex h-full w-full items-center justify-center leading-none tabular-nums transition-transform duration-300 motion-reduce:transition-none ${textSizeClass} ${
+        className={`relative z-10 flex h-full w-full items-center justify-center leading-none tabular-nums transition-transform duration-300 motion-reduce:transition-none ${
           flipping ? "[transform:rotateX(-14deg)_scaleY(0.96)]" : ""
         }`}
         style={{
           color: text,
           fontFamily,
+          fontSize: `calc(${CARD_SIZE} * var(--digits))`,
           fontWeight: fontWeight ?? 700,
         }}
       >
@@ -137,45 +152,27 @@ export function FlipClockDisplay({
   themeId,
   scale,
   fontConfig,
-  compact = false,
 }: FlipClockDisplayProps) {
   const theme =
     FLIP_CLOCK_THEMES_BY_ID[themeId] ?? FLIP_CLOCK_THEMES_BY_ID.black;
 
-  const sizeClass = compact
-    ? "h-12 w-14 rounded-lg"
-    : scale === 1.8
-      ? "h-36 w-36 sm:h-48 sm:w-48"
-      : scale === 1.35
-        ? "h-28 w-28 sm:h-40 sm:w-40"
-        : "h-24 w-24 sm:h-32 sm:w-32";
-
-  const textSizeClass = compact
-    ? "text-2xl"
-    : scale === 1.8
-      ? "text-7xl sm:text-[7.5rem]"
-      : scale === 1.35
-        ? "text-6xl sm:text-8xl"
-        : "text-5xl sm:text-7xl";
-
-  const separatorClass = compact
-    ? "text-xl"
-    : scale === 1.8
-      ? "text-5xl sm:text-7xl"
-      : scale === 1.35
-        ? "text-4xl sm:text-6xl"
-        : "text-3xl sm:text-5xl";
+  const fit = showSeconds ? SHARE_OF_THREE[scale] : SHARE_OF_TWO;
+  const colonStyle = {
+    color: theme.isLight ? theme.text : "var(--jf-stage-fg)",
+    fontSize: `calc(${CARD_SIZE} * var(--colon))`,
+  };
 
   return (
     <div
       data-testid="flip-clock-display"
       data-flip-theme={theme.id}
-      className="inline-flex items-center gap-2 sm:gap-3"
+      className={`inline-flex items-center gap-2 sm:gap-3 ${CARD_SIZES[scale]}`}
+      style={{ "--fit": fit } as CSSProperties}
     >
       <FlipCardUnit
         value={hours}
         label="hours"
-        badge={compact ? null : period}
+        badge={period}
         cardBg={theme.cardBg}
         cardBottomBg={theme.cardBottomBg}
         text={theme.text}
@@ -183,14 +180,12 @@ export function FlipClockDisplay({
         accent={theme.accent}
         fontFamily={fontConfig?.fontFamily}
         fontWeight={fontConfig?.fontWeight}
-        sizeClass={sizeClass}
-        textSizeClass={textSizeClass}
       />
 
       <span
         aria-hidden="true"
-        className={`font-bold opacity-80 ${separatorClass}`}
-        style={{ color: theme.isLight ? theme.text : "var(--jf-stage-fg)" }}
+        className="font-bold opacity-80"
+        style={colonStyle}
       >
         :
       </span>
@@ -205,16 +200,14 @@ export function FlipClockDisplay({
         accent={theme.accent}
         fontFamily={fontConfig?.fontFamily}
         fontWeight={fontConfig?.fontWeight}
-        sizeClass={sizeClass}
-        textSizeClass={textSizeClass}
       />
 
       {showSeconds && (
         <>
           <span
             aria-hidden="true"
-            className={`font-bold opacity-80 ${separatorClass}`}
-            style={{ color: theme.isLight ? theme.text : "var(--jf-stage-fg)" }}
+            className="font-bold opacity-80"
+            style={colonStyle}
           >
             :
           </span>
@@ -229,8 +222,6 @@ export function FlipClockDisplay({
             accent={theme.accent}
             fontFamily={fontConfig?.fontFamily}
             fontWeight={fontConfig?.fontWeight}
-            sizeClass={sizeClass}
-            textSizeClass={textSizeClass}
           />
         </>
       )}

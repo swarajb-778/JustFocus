@@ -162,6 +162,43 @@ export type ResolvedTheme =
       isRandomized: false;
     };
 
+/** The picture of a photo, scene, video or uploaded theme; `null` for all others. */
+export function getPhotoUrl(resolved: ResolvedTheme): string | null {
+  switch (resolved.kind) {
+    case "upload":
+      return resolved.uploadMeta?.thumbDataUrl ?? null;
+    case "youtube":
+      return resolved.thumbnailUrl;
+    case "catalog":
+      return resolved.theme.type === "image" ||
+        resolved.theme.type === "animated-scene"
+        ? (resolved.theme.imageUrl ?? null)
+        : null;
+    default:
+      return null;
+  }
+}
+
+/** The theme without a picture: its color or gradient, or a substitute for its photo. */
+export function getPlainBackground(resolved: ResolvedTheme): string {
+  if (resolved.kind === "flip") return resolved.flipTheme.bg;
+  if (resolved.kind === "catalog") {
+    const { gradient, background, fallbackGradient } = resolved.theme;
+    return gradient ?? background ?? fallbackGradient;
+  }
+  return resolved.fallbackGradient;
+}
+
+/** Calibrated contrast veil: dark for dark and photo themes, soft white for pastels. */
+export function getScrim(resolved: ResolvedTheme): string | null {
+  if (resolved.overlayOpacity <= 0) return null;
+  if (resolved.isLight) {
+    const softAlpha = Math.min(0.28, resolved.overlayOpacity * 0.45);
+    return `rgba(255, 255, 255, ${softAlpha.toFixed(3)})`;
+  }
+  return `rgba(5, 5, 12, ${resolved.overlayOpacity.toFixed(3)})`;
+}
+
 // ----------------------------------------------------------------------------
 // Prefix Parsers & Mode Theme Accessors
 // ----------------------------------------------------------------------------

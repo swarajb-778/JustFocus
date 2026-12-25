@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { CLOCK_FONTS } from "@/data/fonts";
+import { renderToString } from "react-dom/server";
+import { CLOCK_FONTS, fitClockText, getClockFont } from "@/data/fonts";
 import { FLIP_CLOCK_THEMES } from "@/data/tallies";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import {
@@ -92,6 +93,45 @@ describe("Wave 2A — Clock Utilities, HomeClockHero & Inline Name Prompt", () =
     expect(screen.getByTestId("flip-card-hours").textContent).toContain("14");
     expect(screen.getByTestId("flip-card-minutes").textContent).toContain("24");
     expect(screen.getByTestId("flip-card-seconds").textContent).toContain("09");
+  });
+
+  it("shows the time at once, without a placeholder", () => {
+    // Effects don't run here, so this is the very first thing anybody sees
+    expect(renderToString(<HomeClockHero />)).toMatch(/>\d{1,2}:\d{2}</);
+  });
+
+  it("limits the drawn clock by the width of its row", () => {
+    render(<HomeClockHero now={new Date(2026, 11, 9, 14, 24, 9)} />);
+    expect(screen.getByTestId("home-clock-time").getAttribute("style")).toContain("cqi");
+  });
+
+  it("never makes a clock wider than its row, whatever the font and size", () => {
+    const shareOfRow = (text: string, id: string) =>
+      Number(/^min\(9rem, ([\d.]+)cqi\)$/.exec(fitClockText("9rem", text, getClockFont(id)))?.[1]);
+
+    for (const { id, digitWidth } of CLOCK_FONTS) {
+      const sixDigits = shareOfRow("00:00:00", id) * 6 * digitWidth;
+      expect(sixDigits).toBeGreaterThan(60);
+      expect(sixDigits).toBeLessThan(92);
+    }
+    expect(shareOfRow("00:00:00", "Heavy Wide")).toBeLessThan(shareOfRow("00:00:00", "Serif"));
+    expect(shareOfRow("00:00:00", "Serif")).toBeLessThan(shareOfRow("00:00", "Serif"));
+
+    render(<HomeClockHero now={new Date(2026, 11, 9, 14, 24, 9)} />);
+    for (const showSeconds of [true, false]) {
+      for (const clockScale of [1, 1.35, 1.8] as const) {
+        act(() =>
+          useSettingsStore
+            .getState()
+            .updateGroup("clock", { useFlip: true, showSeconds, clockScale })
+        );
+        const flip = screen.getByTestId("flip-clock-display");
+        const cards = flip.querySelectorAll('[data-testid^="flip-card-"]').length;
+        const share = parseFloat(flip.style.getPropertyValue("--fit"));
+        expect(cards * share).toBeGreaterThan(60);
+        expect(cards * share).toBeLessThan(88); // the rest is for colons and gaps
+      }
+    }
   });
 
   it("runs the v2.6 Inline Name Prompt flow saving to extras.dashboardName on Enter & blur and cancelling on Escape", () => {
