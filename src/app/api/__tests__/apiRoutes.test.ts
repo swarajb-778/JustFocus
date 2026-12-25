@@ -5,6 +5,7 @@ import {
   createMemoryRoom,
   getMemoryRoom,
   recordMemoryRoomPresence,
+  sanitizeRoomState,
 } from "@/app/api/_lib/memoryStore";
 import { POST as createPreset } from "@/app/api/presets/route";
 import {
@@ -19,17 +20,23 @@ import {
 } from "@/app/api/rooms/[id]/route";
 import { POST as updateRoomState } from "@/app/api/rooms/[id]/state/route";
 import { POST as heartbeatRoomPresence } from "@/app/api/rooms/[id]/presence/route";
-import { GET as getSync, POST as postSync } from "@/app/api/sync/route";
+import { OWNER_TOKEN_HEADER } from "@/lib/ownerToken";
 import {
   DEFAULT_SETTINGS,
   extractShareGroups,
   useSettingsStore,
 } from "@/store/useSettingsStore";
 
+/** Set after creating a room or preset, like the creator's browser does. */
+let ownerToken = "";
+
 function jsonRequest(url: string, method: string, body?: unknown): Request {
   return new Request(url, {
     method,
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      [OWNER_TOKEN_HEADER]: ownerToken,
+    },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
 }
@@ -37,6 +44,7 @@ function jsonRequest(url: string, method: string, body?: unknown): Request {
 describe("Next.js API Routes (Local Memory Fallback)", () => {
   beforeEach(() => {
     clearMemoryStore();
+    ownerToken = "";
     useSettingsStore.getState().resetSettings();
     useSettingsStore.getState().clearPresetOverlay();
     delete process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -75,7 +83,18 @@ describe("Next.js API Routes (Local Memory Fallback)", () => {
         groups: string[];
         options: Record<string, unknown>;
         storage: string;
+        ownerToken: string;
       };
+      const presetContext = { params: Promise.resolve({ id: created.id }) };
+      const presetUrl = `http://localhost:3000/api/presets/${created.id}`;
+      expect(
+        (await updatePreset(jsonRequest(presetUrl, "PUT", { name: "Hijack" }), presetContext))
+          .status
+      ).toBe(403);
+      expect(
+        (await deletePreset(jsonRequest(presetUrl, "DELETE"), presetContext)).status
+      ).toBe(403);
+      ownerToken = created.ownerToken;
 
       expect(created.id).toBeTruthy();
       expect(created.name).toBe("Deep work 50/10");
@@ -142,9 +161,7 @@ describe("Next.js API Routes (Local Memory Fallback)", () => {
 
       // DELETE preset
       const delRes = await deletePreset(
-        new Request(`http://localhost:3000/api/presets/${created.id}`, {
-          method: "DELETE",
-        }),
+        jsonRequest(presetUrl, "DELETE"),
         { params: Promise.resolve({ id: created.id }) }
       );
       expect(delRes.status).toBe(200);
@@ -190,7 +207,18 @@ describe("Next.js API Routes (Local Memory Fallback)", () => {
         url: string;
         participantsCount: number;
         state: { isRunning: boolean; action: string; updatedAt: number };
+        ownerToken: string;
       };
+      const roomContext = { params: Promise.resolve({ id: room.id }) };
+      const roomUrl = `http://localhost:3000/api/rooms/${room.id}`;
+      expect(
+        (await updateRoomState(jsonRequest(`${roomUrl}/state`, "POST", { action: "reset" }), roomContext))
+          .status
+      ).toBe(403);
+      expect(
+        (await deleteRoom(jsonRequest(roomUrl, "DELETE"), roomContext)).status
+      ).toBe(403);
+      ownerToken = room.ownerToken;
       expect(room.name).toBe("Sunday Study Sprint");
       expect(room.url).toBe(`/r/${room.id}`);
       expect(room.participantsCount).toBe(1);
@@ -306,9 +334,7 @@ describe("Next.js API Routes (Local Memory Fallback)", () => {
 
       // DELETE closes the room
       const delRes = await deleteRoom(
-        new Request(`http://localhost:3000/api/rooms/${room.id}`, {
-          method: "DELETE",
-        }),
+        jsonRequest(roomUrl, "DELETE"),
         { params: Promise.resolve({ id: room.id }) }
       );
       expect(delRes.status).toBe(200);
@@ -318,6 +344,18 @@ describe("Next.js API Routes (Local Memory Fallback)", () => {
         { params: Promise.resolve({ id: room.id }) }
       );
       expect(afterCloseRes.status).toBe(404);
+    });
+
+    it("drops malformed and oversized timer values", () => {
+      expect(
+        sanitizeRoomState({
+          phase: "x",
+          mode: "nope",
+          durationSec: 1e12,
+          remainingSec: -5,
+          isRunning: "yes",
+        })
+      ).toEqual({ durationSec: 86_400, remainingSec: 0 });
     });
 
     it("prunes stale participants after 60s inactivity window", () => {
@@ -341,40 +379,6 @@ describe("Next.js API Routes (Local Memory Fallback)", () => {
       // At t0 + 72s, both are pruned
       const after72s = getMemoryRoom(room.id, t0 + PRESENCE_TTL_MS + 12_000);
       expect(after72s?.participantsCount).toBe(0);
-    });
-  });
-
-  describe("/api/sync local-first fallback", () => {
-    it("returns local configured:false gracefully on GET and POST when Supabase env vars are missing", async () => {
-      const getRes = await getSync();
-      expect(getRes.status).toBe(200);
-      const getData = (await getRes.json()) as {
-        ok: boolean;
-        mode: string;
-        configured: boolean;
-      };
-      expect(getData).toMatchObject({
-        ok: true,
-        mode: "local",
-        configured: false,
-      });
-
-      const postRes = await postSync(
-        jsonRequest("http://localhost:3000/api/sync", "POST", {
-          settings: DEFAULT_SETTINGS,
-        })
-      );
-      expect(postRes.status).toBe(200);
-      const postData = (await postRes.json()) as {
-        ok: boolean;
-        mode: string;
-        configured: boolean;
-      };
-      expect(postData).toMatchObject({
-        ok: true,
-        mode: "local",
-        configured: false,
-      });
     });
   });
 });

@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { useAppStore } from "@/store/useAppStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 import { useTimerStore } from "@/features/timer/useTimerStore";
@@ -9,6 +15,7 @@ import {
   CLEAR_MODE_HINT_MESSAGE,
   CLEAR_MODE_HINT_STORAGE_KEY,
   CLEAR_MODE_IDLE_THRESHOLD_MS,
+  CLEAR_MODE_TOUCH_HINT_MESSAGE,
   shouldActivateClearMode,
   toggleClearModePreference,
   useClearMode,
@@ -49,6 +56,7 @@ describe("JustFocus Clear Mode 2.0 (3,000ms Idle & Blocker Matrix)", () => {
     cleanup();
     useClearModeUiStore.getState().resetClearModeUi();
     useTimerStore.getState().resetStoreForTest();
+    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
@@ -168,6 +176,68 @@ describe("JustFocus Clear Mode 2.0 (3,000ms Idle & Blocker Matrix)", () => {
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift" }));
       });
       expect(document.body.dataset.clear).toBe("off");
+    });
+
+    it("doesn't let the tap that brings the controls back press the one hidden under it", () => {
+      const onHidden = vi.fn();
+      const onKept = vi.fn();
+      render(
+        <>
+          <ClearModeHarness />
+          <div data-clear-fade="">
+            <button onClick={onHidden}>End Session</button>
+          </div>
+          <div data-clear-keep="true">
+            <button onClick={onKept}>Pinned task</button>
+          </div>
+        </>
+      );
+      const hidden = screen.getByText("End Session");
+      const kept = screen.getByText("Pinned task");
+      const goIdle = () => {
+        act(() => {
+          vi.advanceTimersByTime(CLEAR_MODE_IDLE_THRESHOLD_MS);
+        });
+        expect(document.body.dataset.clear).toBe("on");
+      };
+
+      // The touch lands behind the hidden button, but the click that follows finds it.
+      goIdle();
+      fireEvent.pointerDown(document.body);
+      expect(fireEvent.mouseDown(hidden)).toBe(false); // no focus, no keyboard
+      fireEvent.click(hidden);
+      expect(document.body.dataset.clear).toBe("off");
+      expect(onHidden).not.toHaveBeenCalled();
+
+      fireEvent.pointerDown(hidden);
+      fireEvent.click(hidden);
+      expect(onHidden).toHaveBeenCalledTimes(1);
+
+      // What stays on screen answers the first tap.
+      goIdle();
+      fireEvent.pointerDown(kept);
+      fireEvent.click(kept);
+      expect(onKept).toHaveBeenCalledTimes(1);
+
+      // A scroll brings the controls back without a click, so the next tap counts.
+      goIdle();
+      fireEvent.pointerDown(document.body);
+      fireEvent.pointerDown(hidden);
+      fireEvent.click(hidden);
+      expect(onHidden).toHaveBeenCalledTimes(2);
+    });
+
+    it("tells touch users to tap instead of using a mouse or keyboard", () => {
+      vi.stubGlobal("matchMedia", (query: string) => ({
+        matches: query === "(pointer: coarse)",
+      }));
+      render(<ClearModeHarness />);
+      act(() => {
+        vi.advanceTimersByTime(CLEAR_MODE_IDLE_THRESHOLD_MS);
+      });
+      expect(screen.getByTestId("clear-mode-first-hint").textContent).toContain(
+        CLEAR_MODE_TOUCH_HINT_MESSAGE
+      );
     });
 
     it("honors pinned tasks live in the hook (blocks unpinned, allows pinned)", () => {

@@ -25,6 +25,7 @@ import { useAppStore } from "@/store/useAppStore";
 import { useEffectiveSettings } from "@/store/useSettingsStore";
 import { installDialogLightDismissFallback } from "@/lib/polyfills";
 import { useViewportScale } from "@/hooks/useViewportScale";
+import { PINNED_TASKS_QUERY, useMediaQuery } from "@/hooks/useMediaQuery";
 import { useWakeLock } from "@/hooks/useWakeLock";
 import { useTabHeartbeat } from "@/hooks/useTabHeartbeat";
 import { BackgroundRenderer } from "@/features/themes";
@@ -32,34 +33,26 @@ import {
   AmbientMiniTimer,
   FocusTimerHero,
   TimerCompletionToast,
-  useTimerRuntime,
+  TimerRuntime,
+  useTimerPersistence,
   useTimerStore,
 } from "@/features/timer";
 import { ClearModeHint, useClearMode } from "@/features/clear-mode";
 import { usePictureInPicture } from "@/features/pip";
 import { SessionReviewModal, useSessionManager } from "@/features/sessions";
-import {
-  TasksDrawer,
-  getRemainingTaskCount,
-  useTasksCloudSync,
-  useTasksStore,
-} from "@/features/tasks";
-import { NotepadDrawer } from "@/features/notepad";
-import { SoundsMusicDrawer, useSoundscapeStore } from "@/features/sounds";
+import { getRemainingTaskCount, useTasksStore } from "@/features/tasks";
+import { useSoundscapeStore } from "@/features/sounds";
 import { useMusicStore } from "@/features/music";
-import {
-  SettingsStatsPanel,
-  StreakBadge,
-  useStatsSync,
-} from "@/features/stats";
-import { HomeClockHero, SettingsClockPanel } from "@/features/clock";
-import { QuoteDisplay, SettingsQuotesPanel } from "@/features/quotes";
+import { StreakBadge, useStatsSync } from "@/features/stats";
+import { HomeClockHero } from "@/features/clock";
+import { QuoteDisplay } from "@/features/quotes";
 import { RoomBanner, RoomJoinModal, useRoomManager } from "@/features/rooms";
 import { PresetBanner, usePresetLoader } from "@/features/share";
 import { ShortcutsModal, useGlobalShortcuts } from "@/features/shortcuts";
 import { VirtualTourOverlay } from "@/features/tour";
 import { OnboardingModal } from "@/features/onboarding";
-import { SettingsDrawer } from "@/features/settings";
+import { useCloudSync } from "@/features/sync";
+import { LazyPanel, SettingsPanel, usePanelPreload } from "./panels";
 import { useJustFocusWiring } from "./useJustFocusWiring";
 
 export const MODE_ROUTES: Record<DashboardMode, string> = {
@@ -73,6 +66,14 @@ const MODE_LABELS: Record<DashboardMode, string> = {
   home: "Home",
   focus: "Focus",
 };
+
+/** Clicks in here belong to the open drawer: its content, its buttons, its popups. */
+const DRAWER_CLICK_AREAS =
+  '[data-slot="drawers"], [data-drawer-toggle], [data-slot="bottom-left-dock"], [data-testid="global-toast-stack"], [data-testid="virtual-tour-overlay"], dialog';
+
+/** Right above the bottom bar, whose height the shell measures. */
+const DRAWER_POSITION =
+  "pointer-events-auto fixed bottom-[calc(var(--jf-bottom-bar-height,3.5rem)+1.5rem)] left-6 max-sm:left-[3vw]";
 
 const MODE_CAPTION_DURATION_MS = 5000;
 
@@ -175,6 +176,18 @@ function GlobalToastStack() {
             className={`pointer-events-auto flex items-center gap-2.5 rounded-xl border ${toneBorder} bg-[#111220]/94 px-3.5 py-2.5 text-xs font-medium text-white shadow-[var(--jf-shadow-popover)] backdrop-blur-xl`}
           >
             <span className="flex-1 leading-snug">{toast.message}</span>
+            {toast.action && (
+              <button
+                type="button"
+                onClick={() => {
+                  toast.action?.onSelect();
+                  dismissToast(toast.id);
+                }}
+                className="rounded-md px-2 py-1 font-semibold text-[#c4b5fd] transition-colors hover:bg-white/10 hover:text-white"
+              >
+                {toast.action.label}
+              </button>
+            )}
             <button
               type="button"
               aria-label="Dismiss notification"
@@ -319,6 +332,38 @@ export function DashboardShell({
     };
   }, [initialMode, setDashboardMode, hydrateChecklist]);
 
+  // Like every other popup, a drawer closes on a click or tap anywhere else.
+  // Capture phase: the clicked element may be gone once React has handled it.
+  useEffect(() => {
+    if (!activeDrawer) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      const isInside =
+        event.target instanceof Element &&
+        event.target.closest(DRAWER_CLICK_AREAS) !== null;
+      if (!isInside) setActiveDrawer(null);
+    };
+    document.addEventListener("pointerdown", handlePointerDown, true);
+    return () =>
+      document.removeEventListener("pointerdown", handlePointerDown, true);
+  }, [activeDrawer, setActiveDrawer]);
+
+  // The bottom bar wraps onto two rows when the window is narrow. A drawer at a
+  // fixed height would then cover the very button that closes it.
+  useEffect(() => {
+    const bottomBar = bottomBarRef.current;
+    if (!bottomBar) return;
+    const measure = () =>
+      document.body.style.setProperty(
+        "--jf-bottom-bar-height",
+        `${bottomBar.offsetHeight}px`
+      );
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(bottomBar);
+    return () => observer.disconnect();
+  }, []);
+
   // Mirror shell state onto DOM attributes for Clear Mode & Clock Scale tokens
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -338,10 +383,11 @@ export function DashboardShell({
   ]);
   useWakeLock(effectiveSettings.extras.wakeLock);
   useTabHeartbeat();
-  useTimerRuntime();
+  useTimerPersistence();
+  usePanelPreload();
   useClearMode();
   useSessionManager();
-  useTasksCloudSync();
+  useCloudSync();
   useStatsSync(true);
   useRoomManager({ roomId: resolvedRoomId });
   const presetLoader = usePresetLoader(resolvedPresetId);
@@ -372,8 +418,10 @@ export function DashboardShell({
 
   const activeMode: DashboardMode = mounted ? dashboardMode : initialMode;
 
+  const canPinTasks = useMediaQuery(PINNED_TASKS_QUERY, true);
   const pinTasksActive =
     mounted &&
+    canPinTasks &&
     activeMode === "focus" &&
     effectiveSettings.pomodorotimer.pinTasks;
 
@@ -398,6 +446,11 @@ export function DashboardShell({
     { id: "focus", label: "Focus", icon: <Target className="size-4" aria-hidden="true" /> },
   ];
 
+  const closeDrawer = useCallback(
+    () => setActiveDrawer(null),
+    [setActiveDrawer]
+  );
+
   const handleDockClick = useCallback(
     (drawer: DrawerId) => {
       toggleDrawer(drawer);
@@ -411,6 +464,8 @@ export function DashboardShell({
       data-dashboard-mode={activeMode}
       data-clear={clearModeActive ? "on" : "off"}
     >
+      <TimerRuntime />
+
       {/* 1. 4-Layer Full-Bleed Background */}
       <div
         data-slot="background"
@@ -457,7 +512,7 @@ export function DashboardShell({
               type="button"
               onClick={() => handleModeSwitch("home")}
               aria-label="JustFocus Home"
-              className="group inline-flex items-center gap-2.5 rounded-xl px-1.5 py-1 text-left transition-opacity hover:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--jf-accent)]"
+              className="group inline-flex shrink-0 items-center gap-2.5 rounded-xl px-1.5 py-1 text-left transition-opacity hover:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--jf-accent)]"
             >
               <img
                 src="/logo.svg"
@@ -478,7 +533,7 @@ export function DashboardShell({
               </span>
             </button>
 
-            <div className="flex shrink-0 items-start justify-end">
+            <div className="flex min-w-0 items-start justify-end">
               {activeMode === "ambient" ? (
                 <AmbientMiniTimer />
               ) : (
@@ -528,11 +583,11 @@ export function DashboardShell({
               data-clear-keep={pinTasksActive ? "true" : undefined}
               className={
                 pinTasksActive
-                  ? "pointer-events-auto fixed bottom-20 left-6 lg:static"
-                  : "pointer-events-auto fixed bottom-20 left-6"
+                  ? `${DRAWER_POSITION} lg:static`
+                  : DRAWER_POSITION
               }
             >
-              <TasksDrawer />
+              <LazyPanel id="tasks" />
             </div>
           )}
 
@@ -542,17 +597,17 @@ export function DashboardShell({
               aria-hidden={!showSoundsDrawer || undefined}
               className={
                 showSoundsDrawer
-                  ? "pointer-events-auto fixed bottom-20 left-6"
+                  ? DRAWER_POSITION
                   : "hidden"
               }
             >
-              <SoundsMusicDrawer onClose={() => setActiveDrawer(null)} />
+              <LazyPanel id="sounds" onClose={closeDrawer} />
             </div>
           )}
 
           {showNotepadDrawer && (
-            <div className="pointer-events-auto fixed bottom-20 left-6">
-              <NotepadDrawer />
+            <div className={DRAWER_POSITION}>
+              <LazyPanel id="notepad" />
             </div>
           )}
         </div>
@@ -747,13 +802,7 @@ export function DashboardShell({
 
       {/* 7. Settings Offcanvas Drawer (all 13 tabs wired) */}
       <div data-slot="settings-drawer">
-        {slots?.settingsDrawer ?? (
-          <SettingsDrawer
-            clockPanel={<SettingsClockPanel />}
-            statsPanel={<SettingsStatsPanel />}
-            quotesPanel={<SettingsQuotesPanel />}
-          />
-        )}
+        {slots?.settingsDrawer ?? <SettingsPanel isOpen={settingsOpen} />}
       </div>
 
       {/* 8. Global Overlays & Dialogs */}

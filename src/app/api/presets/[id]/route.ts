@@ -1,76 +1,26 @@
 import { NextResponse } from "next/server";
 import {
-  getSupabaseServerClient,
-  getSupabaseServiceClient,
-  isSupabaseServerConfigured,
-} from "@/lib/supabase/server";
-import {
   deleteMemoryPreset,
   getMemoryPreset,
   inferShareGroupsFromOverlay,
   normalizeShareGroups,
   sanitizeSharedOverlay,
   updateMemoryPreset,
+  type StoredPreset,
 } from "@/app/api/_lib/memoryStore";
+import {
+  databaseUnavailable,
+  getApiDatabase,
+  isValidId,
+  jsonError,
+  readJsonBody,
+  type IdRouteContext,
+} from "@/app/api/_lib/http";
+import { isOwner } from "@/app/api/_lib/ownerToken";
+import { PRESET_COLUMNS, toPresetResponse } from "@/app/api/_lib/presetRows";
 
-interface PresetRouteContext {
-  params: Promise<{ id: string }>;
-}
-
-export async function GET(
-  _request: Request,
-  context: PresetRouteContext
-) {
-  const { id } = await context.params;
-  if (!id || id.length > 64) {
-    return NextResponse.json({ error: "Invalid preset ID" }, { status: 400 });
-  }
-
-  if (isSupabaseServerConfigured()) {
-    try {
-      const db = getSupabaseServiceClient() ?? (await getSupabaseServerClient());
-      if (db) {
-        const { data, error } = await db
-          .from("presets")
-          .select("id, name, groups, options, open_count, created_at, updated_at")
-          .eq("id", id)
-          .maybeSingle();
-
-        if (!error && data) {
-          const nextCount = (typeof data.open_count === "number" ? data.open_count : 0) + 1;
-          // Best-effort open count increment (requires service role or owner policy)
-          const serviceClient = getSupabaseServiceClient();
-          if (serviceClient) {
-            void serviceClient
-              .from("presets")
-              .update({ open_count: nextCount })
-              .eq("id", id);
-          }
-
-          return NextResponse.json({
-            id: data.id,
-            name: data.name,
-            groups: data.groups ?? [],
-            options: data.options ?? {},
-            openCount: nextCount,
-            createdAt: data.created_at,
-            updatedAt: data.updated_at,
-            url: `/p/${data.id}`,
-            storage: "supabase",
-          });
-        }
-      }
-    } catch {
-      // Fall through to memory fallback
-    }
-  }
-
-  const preset = getMemoryPreset(id, { incrementOpenCount: true });
-  if (!preset) {
-    return NextResponse.json({ error: "Preset not found" }, { status: 404 });
-  }
-
-  return NextResponse.json({
+function toMemoryResponse(preset: StoredPreset) {
+  return {
     id: preset.id,
     name: preset.name,
     groups: preset.groups,
@@ -80,132 +30,111 @@ export async function GET(
     updatedAt: preset.updatedAt,
     url: `/p/${preset.id}`,
     storage: "memory",
-  });
+  };
 }
 
-export async function PUT(
-  request: Request,
-  context: PresetRouteContext
-) {
+export async function GET(_request: Request, context: IdRouteContext) {
   const { id } = await context.params;
-  if (!id || id.length > 64) {
-    return NextResponse.json({ error: "Invalid preset ID" }, { status: 400 });
+  if (!isValidId(id)) return jsonError("Invalid preset ID", 400);
+
+  const database = await getApiDatabase();
+  if (database) {
+    const { data, error } = await database.client
+      .from("presets")
+      .select(PRESET_COLUMNS)
+      .eq("id", id)
+      .maybeSingle();
+    if (error) return databaseUnavailable(error);
+    if (!data) return jsonError("Preset not found", 404);
+
+    const openCount = (data.open_count ?? 0) + 1;
+    // Must be awaited: Supabase queries are lazy and `void` never sends them.
+    // Losing a count is harmless, so a failure here doesn't fail the request.
+    await database.client
+      .from("presets")
+      .update({ open_count: openCount })
+      .eq("id", id);
+    return NextResponse.json({ ...toPresetResponse(data), openCount });
   }
 
-  let body: Record<string, unknown>;
-  try {
-    body = (await request.json()) as Record<string, unknown>;
-  } catch {
-    return NextResponse.json(
-      { error: "Invalid JSON payload" },
-      { status: 400 }
-    );
+  const preset = getMemoryPreset(id, { incrementOpenCount: true });
+  return preset
+    ? NextResponse.json(toMemoryResponse(preset))
+    : jsonError("Preset not found", 404);
+}
+
+export async function PUT(request: Request, context: IdRouteContext) {
+  const { id } = await context.params;
+  if (!isValidId(id)) return jsonError("Invalid preset ID", 400);
+
+  const body = await readJsonBody(request);
+  if (!body) return jsonError("Invalid JSON payload", 400);
+
+  const database = await getApiDatabase();
+  if ((!database || database.bypassesRls) && !isOwner(request, "preset", id)) {
+    return jsonError("Only the creator can change this link.", 403);
   }
 
   const name =
-    typeof body.name === "string" ? body.name.trim().slice(0, 64) : undefined;
+    typeof body.name === "string" ? body.name.trim().slice(0, 64) : "";
   const options =
     body.options !== undefined ? sanitizeSharedOverlay(body.options) : undefined;
-  const explicitGroups =
-    body.groups !== undefined ? normalizeShareGroups(body.groups) : undefined;
+  const explicitGroups = normalizeShareGroups(body.groups);
   const groups =
-    explicitGroups && explicitGroups.length > 0
+    explicitGroups.length > 0
       ? explicitGroups
       : options
         ? inferShareGroupsFromOverlay(options)
         : undefined;
+  const patch = {
+    ...(name ? { name } : {}),
+    ...(groups ? { groups } : {}),
+    ...(options ? { options } : {}),
+  };
+  if (Object.keys(patch).length === 0) return jsonError("Nothing to update", 400);
 
-  if (isSupabaseServerConfigured()) {
-    try {
-      const db = getSupabaseServiceClient() ?? (await getSupabaseServerClient());
-      if (db) {
-        const updatePayload: Record<string, unknown> = {};
-        if (name) updatePayload.name = name;
-        if (groups) updatePayload.groups = groups;
-        if (options) updatePayload.options = options;
-
-        const { data, error } = await db
-          .from("presets")
-          .update(updatePayload)
-          .eq("id", id)
-          .select("id, name, groups, options, open_count, created_at, updated_at")
-          .maybeSingle();
-
-        if (!error && data) {
-          return NextResponse.json({
-            id: data.id,
-            name: data.name,
-            groups: data.groups ?? [],
-            options: data.options ?? {},
-            openCount: data.open_count ?? 0,
-            createdAt: data.created_at,
-            updatedAt: data.updated_at,
-            url: `/p/${data.id}`,
-            storage: "supabase",
-          });
-        }
-      }
-    } catch {
-      // Fall through to memory fallback
-    }
+  if (database) {
+    const { data, error } = await database.client
+      .from("presets")
+      .update(patch)
+      .eq("id", id)
+      .select(PRESET_COLUMNS)
+      .maybeSingle();
+    if (error) return databaseUnavailable(error);
+    return data
+      ? NextResponse.json(toPresetResponse(data))
+      : jsonError("Preset not found", 404);
   }
 
-  const updated = updateMemoryPreset(id, {
-    ...(name !== undefined ? { name } : {}),
-    ...(groups !== undefined ? { groups } : {}),
-    ...(options !== undefined ? { options } : {}),
-  });
-
-  if (!updated) {
-    return NextResponse.json({ error: "Preset not found" }, { status: 404 });
-  }
-
-  return NextResponse.json({
-    id: updated.id,
-    name: updated.name,
-    groups: updated.groups,
-    options: updated.options,
-    openCount: updated.openCount,
-    createdAt: updated.createdAt,
-    updatedAt: updated.updatedAt,
-    url: `/p/${updated.id}`,
-    storage: "memory",
-  });
+  const updated = updateMemoryPreset(id, patch);
+  return updated
+    ? NextResponse.json(toMemoryResponse(updated))
+    : jsonError("Preset not found", 404);
 }
 
-export async function DELETE(
-  _request: Request,
-  context: PresetRouteContext
-) {
+export async function DELETE(request: Request, context: IdRouteContext) {
   const { id } = await context.params;
-  if (!id || id.length > 64) {
-    return NextResponse.json({ error: "Invalid preset ID" }, { status: 400 });
+  if (!isValidId(id)) return jsonError("Invalid preset ID", 400);
+
+  const database = await getApiDatabase();
+  if ((!database || database.bypassesRls) && !isOwner(request, "preset", id)) {
+    return jsonError("Only the creator can delete this link.", 403);
   }
 
-  if (isSupabaseServerConfigured()) {
-    try {
-      const db = getSupabaseServiceClient() ?? (await getSupabaseServerClient());
-      if (db) {
-        const { data, error } = await db
-          .from("presets")
-          .delete()
-          .eq("id", id)
-          .select("id")
-          .maybeSingle();
-
-        if (!error && data) {
-          return NextResponse.json({ ok: true, id: data.id, storage: "supabase" });
-        }
-      }
-    } catch {
-      // Fall through to memory fallback
-    }
+  if (database) {
+    const { data, error } = await database.client
+      .from("presets")
+      .delete()
+      .eq("id", id)
+      .select("id")
+      .maybeSingle();
+    if (error) return databaseUnavailable(error);
+    return data
+      ? NextResponse.json({ ok: true, id, storage: "supabase" })
+      : jsonError("Preset not found", 404);
   }
 
-  const deleted = deleteMemoryPreset(id);
-  if (!deleted) {
-    return NextResponse.json({ error: "Preset not found" }, { status: 404 });
-  }
-
-  return NextResponse.json({ ok: true, id, storage: "memory" });
+  return deleteMemoryPreset(id)
+    ? NextResponse.json({ ok: true, id, storage: "memory" })
+    : jsonError("Preset not found", 404);
 }

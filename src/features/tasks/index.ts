@@ -6,7 +6,6 @@ export {
   DEFAULT_TASK_DURATION_SEC,
   TASK_MAX_LENGTH,
   useTasksStore,
-  useTasksCloudSync,
   getActiveFocusTask,
   getRemainingTaskCount,
   getTaskEtaSummary,

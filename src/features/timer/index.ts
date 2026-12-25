@@ -1,10 +1,13 @@
 export {
+  TimerRuntime,
   useTimerRuntime,
   useTimerStore,
   type StopwatchLap,
   type TimerCompletionBanner,
   type TimerStoreState,
 } from "./useTimerStore";
+
+export { useTimerPersistence } from "./timerPersistence";
 
 export {
   ANIMEDORO_DEFAULT_FOCUS_SECONDS,

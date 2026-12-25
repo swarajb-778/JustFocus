@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { AnchoredPopover } from "@/components/AnchoredPopover";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
@@ -157,6 +158,9 @@ function TaskRowInner({
   }, [tagOpen]);
 
   const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    // Enter and Tab belong to the keyboard while it suggests words (Hindi, Japanese…)
+    if (event.nativeEvent.isComposing) return;
+
     if (event.key === "Enter") {
       event.preventDefault();
       onEnterPress(task.ulid);
@@ -178,6 +182,8 @@ function TaskRowInner({
 
     if (event.key === "Backspace" && task.name.length === 0) {
       event.preventDefault();
+      // Holding the key to clear a name must not go on to delete whole tasks
+      if (event.repeat || hasSubtasks) return;
       onBackspaceEmpty(task.ulid);
     }
   };
@@ -218,7 +224,7 @@ function TaskRowInner({
         aria-label="Drag to reorder task"
         tabIndex={-1}
         {...dragHandleProps}
-        className="flex size-5 shrink-0 cursor-grab items-center justify-center rounded text-[var(--jf-fg-subtle)] opacity-0 transition-opacity hover:text-white active:cursor-grabbing group-hover:opacity-100 group-focus-within:opacity-100"
+        className="flex size-5 shrink-0 cursor-grab touch-none items-center justify-center rounded text-[var(--jf-fg-subtle)] opacity-0 transition-opacity hover:text-white active:cursor-grabbing group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-60"
       >
         <GripVertical className="size-3.5" aria-hidden="true" />
       </button>
@@ -316,7 +322,7 @@ function TaskRowInner({
           className={`flex size-5 items-center justify-center rounded-md transition-opacity hover:bg-white/10 ${
             task.tagColor
               ? "opacity-100"
-              : "opacity-0 group-hover:opacity-75 group-focus-within:opacity-75"
+              : "opacity-0 group-hover:opacity-75 group-focus-within:opacity-75 [@media(hover:none)]:opacity-75"
           }`}
         >
           <span
@@ -328,12 +334,13 @@ function TaskRowInner({
         </button>
 
         {tagOpen && (
-          <div
+          <AnchoredPopover
             ref={tagPopoverRef}
+            anchorRef={tagBtnRef}
+            align="end"
             role="dialog"
             aria-label="Choose tag color"
-            onClick={(e) => e.stopPropagation()}
-            className="absolute right-0 top-full z-50 mt-1 flex items-center gap-1.5 rounded-xl border border-[var(--jf-border-hover)] bg-[#141426]/98 px-2.5 py-2 shadow-[var(--jf-shadow-popover)] backdrop-blur-xl"
+            className="flex items-center gap-1.5 rounded-xl border border-[var(--jf-border-hover)] bg-[#141426]/98 px-2.5 py-2 shadow-[var(--jf-shadow-popover)] backdrop-blur-xl"
           >
             {TASK_TAG_COLORS.map((swatch) => {
               const active = task.tagColor === swatch.hex;
@@ -367,7 +374,7 @@ function TaskRowInner({
             >
               <Ban className="size-2.5" aria-hidden="true" />
             </button>
-          </div>
+          </AnchoredPopover>
         )}
       </div>
 

@@ -262,6 +262,7 @@ export function WebGLGradientCanvas({
       ? document.visibilityState === "hidden"
       : false
   );
+  const [contextGeneration, setContextGeneration] = useState(0);
   const [backend, setBackend] = useState<RendererBackend>("css-fallback");
 
   // Keep latest palette & speed in refs so palette changes don't rebuild the GL program
@@ -529,8 +530,14 @@ export function WebGLGradientCanvas({
       setBackend("css-fallback");
     };
 
+    // Phones drop GPU contexts of background tabs; set everything up again after
+    const handleContextRestored = () => {
+      setContextGeneration((generation) => generation + 1);
+    };
+
     document.addEventListener("visibilitychange", handleVisibilityToggle);
     canvas.addEventListener("webglcontextlost", handleContextLost);
+    canvas.addEventListener("webglcontextrestored", handleContextRestored);
 
     // Paint initial frame and start RAF when visible
     drawFrame();
@@ -543,6 +550,7 @@ export function WebGLGradientCanvas({
       stopLoop();
       document.removeEventListener("visibilitychange", handleVisibilityToggle);
       canvas.removeEventListener("webglcontextlost", handleContextLost);
+      canvas.removeEventListener("webglcontextrestored", handleContextRestored);
       if (resizeObserver) {
         resizeObserver.disconnect();
       } else {
@@ -567,7 +575,7 @@ export function WebGLGradientCanvas({
         // Context may already be lost during teardown
       }
     };
-  }, [isAnimationDisabled]);
+  }, [isAnimationDisabled, contextGeneration]);
 
   return (
     <div

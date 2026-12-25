@@ -29,6 +29,7 @@ import {
 } from "@/workers/time-worker";
 import {
   PARTIAL_CREDIT_CHECKPOINT_SEC,
+  STOPWATCH_AWAY_LIMIT_SEC,
   formatBrowserTabTitle,
   formatDurationSummary,
   formatLocalDate,
@@ -44,8 +45,10 @@ import {
 } from "@/features/timer/timerUtils";
 import {
   playAlertSound,
+  primeAlertAudio,
   sendTimerNotification,
 } from "@/features/timer/alertPlayer";
+import { notifyStatsUpdated } from "@/features/stats/useStatsStore";
 import {
   calculateFocusStreak,
   useSessionStore,
@@ -86,11 +89,16 @@ export interface TimerStoreState {
   activeStatId: string | null;
   segmentStartedAt: number | null;
   creditedSecInSegment: number;
+  /** Elapsed seconds that belong to someone or something else (late join, previous day). */
+  creditOffsetSec: number;
   lastCheckpointAt: number | null;
 
   // Shared Room sync state
   roomControlled: boolean;
   lastRoomAction: RoomTimerAction;
+
+  /** Mode chosen on another device or tab, waiting for the current segment to end. */
+  heldMode: TimerMode | null;
 
   // Injectable persistence backend for tests
   db: JustFocusDb;
@@ -107,9 +115,18 @@ export interface TimerStoreState {
   recordLap: (now?: number) => StopwatchLap | null;
   setActiveTask: (task: ActiveFocusTask | null) => void;
   syncFromSettings: (settings: PomodoroTimerSettings) => void;
+  /** Call before applying settings that were not changed in this tab. */
+  holdMode: (incoming: PomodoroTimerSettings) => void;
+  /**
+   * From now on, credit goes to a new record because another account signed in.
+   * Skip the flush once the database already belongs to that account.
+   */
+  restartCredit: (options?: { flush?: boolean }) => Promise<void>;
   completeCurrentSegment: (options?: {
     db?: JustFocusDb;
     now?: number;
+    /** The block ended while the app was closed: record it without any fanfare. */
+    silent?: boolean;
   }) => Promise<void>;
   flushPartialCredit: (options?: {
     forceDurationSec?: number;
@@ -131,15 +148,38 @@ export interface TimerStoreState {
   resetStoreForTest: () => void;
 }
 
-let activeClockController: TimerClockController | null = null;
-let releaseActiveLock: (() => void) | null = null;
-let completingGuard = false;
+/** Credit bookkeeping of a segment that has not started yet. */
+const FRESH_CREDIT = {
+  activeStatId: null,
+  segmentStartedAt: null,
+  creditedSecInSegment: 0,
+  creditOffsetSec: 0,
+  lastCheckpointAt: null,
+} as const;
 
+/** Host and guest finish a block at slightly different moments. */
+const ROOM_FINISH_TOLERANCE_SEC = 2;
+
+let activeClockController: TimerClockController | null = null;
+/** Tells other tabs that the current segment, running or paused, lives here. */
+let ownedTimer: { statId: string; release: () => void } | null = null;
+let completing: Promise<void> | null = null;
+
+/** Call after updating the state: the next owner reads what was saved by then. */
 function releaseTimerLockSafely(): void {
-  if (releaseActiveLock) {
-    releaseActiveLock();
-    releaseActiveLock = null;
-  }
+  ownedTimer?.release();
+  ownedTimer = null;
+}
+
+/** Takes ownership of a segment with a lock that has already been granted. */
+export function adoptTimerLock(statId: string, release: () => void): void {
+  releaseTimerLockSafely();
+  ownedTimer = { statId, release };
+}
+
+function ownTimer(statId: string): void {
+  // Letting go of a lock only to request it again could hand it to another tab
+  if (ownedTimer?.statId !== statId) adoptTimerLock(statId, holdTimerLock(statId));
 }
 
 function getEffectiveTimerSettings(): PomodoroTimerSettings {
@@ -184,6 +224,15 @@ function disposeController(): void {
     activeClockController.dispose();
     activeClockController = null;
   }
+}
+
+export function announceAbandonedStopwatch(elapsedSec: number): void {
+  useAppStore
+    .getState()
+    .pushToast(
+      `Stopwatch paused at ${formatDurationSummary(elapsedSec)}, because this device was away for hours.`,
+      { durationMs: 10_000 }
+    );
 }
 
 function triggerCelebrationConfetti(): void {
@@ -235,13 +284,11 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
   activeTask: null,
   completionBanner: null,
 
-  activeStatId: null,
-  segmentStartedAt: null,
-  creditedSecInSegment: 0,
-  lastCheckpointAt: null,
+  ...FRESH_CREDIT,
 
   roomControlled: false,
   lastRoomAction: "idle",
+  heldMode: null,
   db: justFocusDb,
 
   setDbAdapter: (db) => set({ db }),
@@ -267,16 +314,23 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
       );
     }
 
-    const statId = state.activeStatId ?? ulid();
-    const segmentStartedAt = state.segmentStartedAt ?? now;
+    // Time focused today must not be added to the day the segment was started on
+    const isFromEarlierDay =
+      state.segmentStartedAt !== null &&
+      formatLocalDate(new Date(state.segmentStartedAt)) !==
+        formatLocalDate(new Date(now));
+    const isFreshCredit = isFromEarlierDay || state.activeStatId === null;
+    const statId = isFreshCredit ? ulid() : state.activeStatId!;
+    const segmentStartedAt = isFromEarlierDay
+      ? now
+      : (state.segmentStartedAt ?? now);
     const elapsedMs = Math.max(0, state.elapsedSec * 1000);
 
     // Ensure a Focus Session is open when starting a timer
     useSessionStore.getState().ensureSession(now);
     useSessionStore.getState().touchActivity(now);
 
-    releaseTimerLockSafely();
-    releaseActiveLock = holdTimerLock(statId);
+    ownTimer(statId);
 
     set({
       durationSec,
@@ -288,11 +342,18 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
       hasStartedSegment: true,
       activeStatId: statId,
       segmentStartedAt,
+      ...(isFromEarlierDay
+        ? {
+            creditOffsetSec: state.elapsedSec,
+            creditedSecInSegment: state.elapsedSec,
+          }
+        : {}),
       lastRoomAction: state.hasStartedSegment ? "resume" : "start",
     });
 
     useAppStore.getState().setTimerRunning(true);
     useAppStore.getState().completeChecklistItem("timer");
+    primeAlertAudio();
 
     const controller = getOrCreateController();
     controller.send({
@@ -310,8 +371,8 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
 
     const now = options?.now ?? Date.now();
     const controller = getOrCreateController();
+    // The lock is kept while paused, so another tab never adopts this timer too
     controller.send({ type: "pause" });
-    releaseTimerLockSafely();
 
     set({
       isRunning: false,
@@ -350,7 +411,6 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
     );
 
     controller.send({ type: "reset", durationMs: nextDuration * 1000 });
-    releaseTimerLockSafely();
 
     // Segment-only reset: preserves `cycleCount` intact!
     set({
@@ -359,14 +419,12 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
       elapsedSec: 0,
       isRunning: false,
       hasStartedSegment: false,
-      activeStatId: null,
-      segmentStartedAt: null,
-      creditedSecInSegment: 0,
-      lastCheckpointAt: null,
+      ...FRESH_CREDIT,
       laps: state.mode === "stopwatch" ? [] : state.laps,
       lastRoomAction: "reset",
     });
 
+    releaseTimerLockSafely();
     useAppStore.getState().setTimerRunning(false);
     useSessionStore.getState().touchActivity(now);
   },
@@ -391,6 +449,7 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
 
   setPhase: (nextPhase) => {
     const state = get();
+    if (nextPhase === state.phase) return;
     if (state.elapsedSec >= 1) {
       void get().flushPartialCredit();
     }
@@ -405,20 +464,21 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
 
     const controller = getOrCreateController();
     controller.send({ type: "reset", durationMs: nextDuration * 1000 });
-    releaseTimerLockSafely();
 
     set({
       phase: nextPhase,
+      cycleCount:
+        state.mode === "pomodoro" && state.phase === "longBreak"
+          ? 0
+          : state.cycleCount,
       durationSec: nextDuration,
       remainingSec: nextPhase === "stopwatch" ? 0 : nextDuration,
       elapsedSec: 0,
       isRunning: false,
       hasStartedSegment: false,
-      activeStatId: null,
-      segmentStartedAt: null,
-      creditedSecInSegment: 0,
-      lastCheckpointAt: null,
+      ...FRESH_CREDIT,
     });
+    releaseTimerLockSafely();
     useAppStore.getState().setTimerRunning(false);
   },
 
@@ -446,7 +506,6 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
 
     const controller = getOrCreateController();
     controller.send({ type: "reset", durationMs: nextDuration * 1000 });
-    releaseTimerLockSafely();
 
     set({
       phase: nextPhase,
@@ -456,13 +515,11 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
       elapsedSec: 0,
       isRunning: false,
       hasStartedSegment: false,
-      activeStatId: null,
-      segmentStartedAt: null,
-      creditedSecInSegment: 0,
-      lastCheckpointAt: null,
+      ...FRESH_CREDIT,
       lastRoomAction: "skip",
     });
 
+    releaseTimerLockSafely();
     useAppStore.getState().setTimerRunning(false);
     useSessionStore.getState().touchActivity(now);
 
@@ -529,6 +586,7 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
 
     // If the user switched timer modes completely, transition cleanly
     if (nextMode !== state.mode) {
+      if (state.hasStartedSegment && state.heldMode === nextMode) return;
       if (state.elapsedSec >= 1) {
         void get().flushPartialCredit();
       }
@@ -545,9 +603,9 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
           durationMs: nextDuration * 1000,
         });
       }
-      releaseTimerLockSafely();
       set({
         mode: nextMode,
+        heldMode: null,
         phase: nextPhase,
         durationSec: nextDuration,
         remainingSec: nextMode === "stopwatch" ? 0 : nextDuration,
@@ -555,12 +613,10 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
         isRunning: false,
         hasStartedSegment: false,
         cycleCount: 0,
-        activeStatId: null,
-        segmentStartedAt: null,
-        creditedSecInSegment: 0,
-        lastCheckpointAt: null,
+        ...FRESH_CREDIT,
         laps: [],
       });
+      releaseTimerLockSafely();
       useAppStore.getState().setTimerRunning(false);
       return;
     }
@@ -582,6 +638,27 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
     }
   },
 
+  holdMode: (incoming) => {
+    if (get().hasStartedSegment) {
+      set({ heldMode: resolveEffectiveTimerMode(incoming) });
+    }
+  },
+
+  restartCredit: async (options) => {
+    if (options?.flush ?? true) await get().flushPartialCredit();
+    const { hasStartedSegment, elapsedSec } = get();
+    if (!hasStartedSegment) return;
+    const statId = ulid();
+    ownTimer(statId);
+    set({
+      activeStatId: statId,
+      segmentStartedAt: Date.now(),
+      creditedSecInSegment: elapsedSec,
+      creditOffsetSec: elapsedSec,
+      lastCheckpointAt: null,
+    });
+  },
+
   flushPartialCredit: async (options) => {
     const state = get();
     const targetSec = Math.floor(
@@ -589,7 +666,9 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
         ? options.forceDurationSec
         : state.elapsedSec
     );
-    if (targetSec < 1) return null;
+    const creditOffsetSec = state.creditOffsetSec;
+    const ownSec = targetSec - creditOffsetSec;
+    if (ownSec < 1) return null;
 
     const now = options?.now ?? Date.now();
     const targetDb = options?.db ?? state.db;
@@ -600,10 +679,15 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
 
     const record: FocusStatRecord = {
       id: statId,
-      date: formatLocalDate(new Date(now)),
+      // Always the day the segment began: the row is rewritten under the same id,
+      // so using "now" would move yesterday's focus time to today.
+      date: formatLocalDate(new Date(segmentStartedAt)),
       timestamp: segmentStartedAt,
-      duration: targetSec,
-      expected: state.durationSec > 0 ? state.durationSec : undefined,
+      duration: ownSec,
+      expected:
+        state.durationSec > creditOffsetSec
+          ? state.durationSec - creditOffsetSec
+          : undefined,
       type: mapPhaseToStatType(state.mode, state.phase),
     };
 
@@ -625,20 +709,20 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
     }
 
     await targetDb.putStat(record);
+    notifyStatsUpdated();
     return record;
   },
 
   completeCurrentSegment: async (options) => {
-    if (completingGuard) return;
-    completingGuard = true;
+    if (completing) return completing;
+    const silent = options?.silent ?? false;
 
-    try {
+    const complete = async () => {
       const state = get();
       const now = options?.now ?? Date.now();
       const targetDb = options?.db ?? state.db;
       const settings = getEffectiveTimerSettings();
 
-      releaseTimerLockSafely();
       if (activeClockController) {
         activeClockController.send({ type: "stop" });
       }
@@ -664,15 +748,17 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
       if (transition.completedFocusBlock) {
         useSessionStore.getState().recordTimerCompleted(now);
       }
-      useAppStore.getState().completeChecklistItem("complete");
+      if (transition.completedFocusBlock) {
+        useAppStore.getState().completeChecklistItem("complete");
+      }
 
       // Audio chime
-      if (settings.playSound && settings.alertSound !== "none") {
+      if (!silent && settings.playSound && settings.alertSound !== "none") {
         void playAlertSound(settings.alertSound, settings.alertVolume);
       }
 
       // Browser Notification
-      if (settings.showNotification) {
+      if (!silent && settings.showNotification) {
         const finishedLabel = getPhaseDisplayLabel(state.mode, state.phase);
         const nextLabel = getPhaseDisplayLabel(state.mode, transition.nextPhase);
         sendTimerNotification(
@@ -686,7 +772,7 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
       // Confetti + v2.6 Today's Focus Total banner on focus block completion
       let nextBanner: TimerCompletionBanner | null = state.completionBanner;
       if (transition.completedFocusBlock) {
-        if (settings.celebrate) {
+        if (!silent && settings.celebrate) {
           triggerCelebrationConfetti();
         }
         const allStats = await targetDb.getAllStats();
@@ -729,20 +815,21 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
           ? state.totalCompletedFocusTimers + 1
           : state.totalCompletedFocusTimers,
         completionBanner: nextBanner,
-        activeStatId: null,
-        segmentStartedAt: null,
-        creditedSecInSegment: 0,
-        lastCheckpointAt: null,
+        ...FRESH_CREDIT,
       });
 
+      releaseTimerLockSafely();
       useAppStore.getState().setTimerRunning(false);
 
-      if (transition.shouldAutoStart && !get().roomControlled) {
+      if (!silent && transition.shouldAutoStart && !get().roomControlled) {
         get().start({ now });
       }
-    } finally {
-      completingGuard = false;
-    }
+    };
+
+    completing = complete().finally(() => {
+      completing = null;
+    });
+    return completing;
   },
 
   dismissCompletionBanner: () => set({ completionBanner: null }),
@@ -754,7 +841,9 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
       phase: state.phase,
       mode: state.mode,
       durationSec: state.durationSec,
-      remainingSec: state.remainingSec,
+      // A stopwatch has nothing remaining, so rooms carry its elapsed time instead
+      remainingSec:
+        state.mode === "stopwatch" ? state.elapsedSec : state.remainingSec,
       isRunning: state.isRunning,
       startedAt: state.segmentStartedAt,
       updatedAt: now,
@@ -763,6 +852,11 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
   },
 
   applyRemoteRoomState: (remote, options) => {
+    if (completing) {
+      const applyAfterwards = () => get().applyRemoteRoomState(remote, options);
+      void completing.then(applyAfterwards, applyAfterwards);
+      return;
+    }
     const now = options?.now ?? Date.now();
     const isHost = options?.isHost ?? false;
     const isStopwatch =
@@ -783,8 +877,35 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
       ? Math.max(0, remote.remainingSec + driftSec)
       : Math.max(0, durationSec - remainingSec);
 
+    // E.g. the host closed the tab an hour ago: nobody here focused through it
+    const endedBeforeArrival =
+      remote.isRunning && !isStopwatch && remainingSec <= 0;
+    const isRunning = remote.isRunning && !endedBeforeArrival;
+
+    const state = get();
+    const isNewSegment =
+      !isHost &&
+      (!state.roomControlled ||
+        state.mode !== remote.mode ||
+        state.phase !== remote.phase ||
+        elapsedSec + ROOM_FINISH_TOLERANCE_SEC < state.elapsedSec);
+    if (isNewSegment && state.elapsedSec >= 1) {
+      const wasAboutToFinish =
+        state.roomControlled &&
+        state.isRunning &&
+        state.durationSec > 0 &&
+        state.remainingSec <= ROOM_FINISH_TOLERANCE_SEC;
+      if (wasAboutToFinish) {
+        void get()
+          .completeCurrentSegment({ now })
+          .then(() => get().applyRemoteRoomState(remote, options));
+        return;
+      }
+      void get().flushPartialCredit({ now });
+    }
+
     const hasStartedSegment =
-      remote.isRunning || (elapsedSec > 0 && remote.action !== "reset");
+      isRunning || (elapsedSec > 0 && remote.action !== "reset");
 
     set({
       mode: remote.mode,
@@ -792,15 +913,24 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
       durationSec,
       remainingSec,
       elapsedSec,
-      isRunning: remote.isRunning,
+      isRunning,
       hasStartedSegment,
       cycleCount: remote.cycleCount,
-      segmentStartedAt: remote.startedAt,
+      // Guests only get credit for the time they were actually in the room
+      ...(isNewSegment
+        ? {
+            ...FRESH_CREDIT,
+            creditedSecInSegment: elapsedSec,
+            creditOffsetSec: elapsedSec,
+          }
+        : {}),
+      ...(isHost ? { segmentStartedAt: remote.startedAt } : {}),
       roomControlled: !isHost,
       lastRoomAction: remote.action,
     });
 
-    useAppStore.getState().setTimerRunning(remote.isRunning);
+    if (isNewSegment) releaseTimerLockSafely();
+    useAppStore.getState().setTimerRunning(isRunning);
 
     const controller = getOrCreateController();
     // Elapsed/remaining have already been drift-compensated to "now", so let
@@ -810,11 +940,31 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
       mode: engineMode,
       durationMs: durationSec * 1000,
       elapsedMs: elapsedSec * 1000,
-      running: remote.isRunning,
+      running: isRunning,
     });
   },
 
-  clearRoomControl: () => set({ roomControlled: false }),
+  clearRoomControl: () => {
+    if (!get().roomControlled) return;
+    // Keeps the credit earned in the room, then hands back the user's own timer
+    get().resetSegment();
+    set({ roomControlled: false, cycleCount: 0 });
+    const settings = getEffectiveTimerSettings();
+    const mode = resolveEffectiveTimerMode(settings);
+    const phase = getInitialPhaseForMode(mode);
+    const durationSec = getPhaseDurationSec(
+      mode,
+      phase,
+      settings,
+      get().activeTask
+    );
+    set({
+      mode,
+      phase,
+      durationSec,
+      remainingSec: mode === "stopwatch" ? 0 : durationSec,
+    });
+  },
 
   handleWorkerEvent: (event) => {
     if (event.type === "tick") {
@@ -825,6 +975,28 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
       const nextRemainingSec = isStopwatch
         ? 0
         : Math.max(0, Math.ceil(event.remainingMs / 1000));
+
+      const missedSec = nextElapsedSec - state.elapsedSec;
+      if (
+        isStopwatch &&
+        state.isRunning &&
+        !state.roomControlled &&
+        missedSec > STOPWATCH_AWAY_LIMIT_SEC
+      ) {
+        // The device slept through the night; that was not focus time
+        getOrCreateController().send({
+          type: "sync",
+          mode: "stopwatch",
+          durationMs: 0,
+          elapsedMs: state.elapsedSec * 1000,
+          running: false,
+        });
+        set({ isRunning: false, lastRoomAction: "pause" });
+        useAppStore.getState().setTimerRunning(false);
+        void get().flushPartialCredit({ now: event.timestamp });
+        announceAbandonedStopwatch(state.elapsedSec);
+        return;
+      }
 
       if (
         nextElapsedSec !== state.elapsedSec ||
@@ -858,7 +1030,7 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
   resetStoreForTest: () => {
     disposeController();
     releaseTimerLockSafely();
-    completingGuard = false;
+    completing = null;
     const defaults = DEFAULT_SETTINGS.pomodorotimer;
     const mode = resolveEffectiveTimerMode(defaults);
     const phase = getInitialPhaseForMode(mode);
@@ -876,12 +1048,10 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
       laps: [],
       activeTask: null,
       completionBanner: null,
-      activeStatId: null,
-      segmentStartedAt: null,
-      creditedSecInSegment: 0,
-      lastCheckpointAt: null,
+      ...FRESH_CREDIT,
       roomControlled: false,
       lastRoomAction: "idle",
+      heldMode: null,
       db: justFocusDb,
     });
     useAppStore.getState().setTimerRunning(false);
@@ -907,7 +1077,8 @@ export function useTimerRuntime(): void {
   // Keep timer store synchronized with effective settings
   useEffect(() => {
     syncFromSettings(effectiveSettings.pomodorotimer);
-  }, [effectiveSettings.pomodorotimer, syncFromSettings]);
+    // Re-run between segments to pick up a mode change that was held back
+  }, [effectiveSettings.pomodorotimer, syncFromSettings, hasStartedSegment]);
 
   // Browser tab title sync
   useEffect(() => {
@@ -938,6 +1109,15 @@ export function useTimerRuntime(): void {
       window.removeEventListener("pagehide", handleUnload);
     };
   }, [flushPartialCredit]);
+}
+
+/**
+ * Runs `useTimerRuntime` in a component of its own. Used directly in the app shell,
+ * the hook would re-render the whole dashboard on every tick.
+ */
+export function TimerRuntime(): null {
+  useTimerRuntime();
+  return null;
 }
 
 export { formatDurationSummary, isBreakPhase, isFocusPhase };

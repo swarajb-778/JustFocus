@@ -8,8 +8,6 @@ import {
   getEffectiveTaskDurationSec,
   useTasksStore,
 } from "@/features/tasks";
-import { useSessionStore } from "@/features/sessions";
-import { notifyStatsUpdated } from "@/features/stats";
 import { useSoundscapeStore } from "@/features/sounds";
 import { useWalkthroughStore } from "@/features/tour";
 import {
@@ -21,6 +19,7 @@ import {
   getSupabaseBrowserClient,
   isSupabaseConfigured,
 } from "@/lib/supabase/client";
+import { toUserProfile } from "@/lib/supabase/auth";
 import { markOnboardingCompleted } from "@/features/onboarding";
 
 export interface UseJustFocusWiringOptions {
@@ -31,8 +30,6 @@ export interface UseJustFocusWiringOptions {
  * Central cross-store wiring hub for JustFocus Wave 3:
  * - Feeds active top Today task/subtask (with rolled-up ETA) into `useTimerStore`
  *   for Task ETA Mode, Focus hero prompt, and Picture-in-Picture.
- * - Bridges task completions to `useSessionStore.recordTaskCompleted()` + `notifyStatsUpdated()`.
- * - Bridges timer partial credit / completions to `notifyStatsUpdated()`.
  * - Auto-checks all 7 Getting Started walkthrough items (`focusMode`, `task`,
  *   `timer`, `complete`, `sound`, `theme`, `ambient`) across stores.
  * - Syncs non-destructive preset/room soundscapes into `useSoundscapeStore`.
@@ -65,63 +62,28 @@ export function useJustFocusWiring(
     setActiveTask(activeFocusTask);
   }, [activeFocusTask, setActiveTask]);
 
-  // 2. Task completions -> Session tracker + Stats reactivity + Walkthrough checklist
+  // 2. Named task added -> Walkthrough checklist
   useEffect(() => {
-    const unsubscribe = useTasksStore.subscribe((state, prevState) => {
-      if (state.tasks === prevState.tasks) return;
-
-      const prevById = new Map(prevState.tasks.map((t) => [t.ulid, t]));
-      let newlyCompleted = 0;
-      let hasNamedTask = false;
-
-      for (const task of state.tasks) {
-        if (task.name.trim().length > 0) {
-          hasNamedTask = true;
-        }
-        const prev = prevById.get(task.ulid);
-        if (task.completed && (!prev || !prev.completed)) {
-          newlyCompleted += 1;
-        }
-      }
-
-      if (hasNamedTask && state.tasks.length > prevState.tasks.length) {
+    return useTasksStore.subscribe((state, prevState) => {
+      if (
+        state.tasks.length > prevState.tasks.length &&
+        state.tasks.some((task) => task.name.trim().length > 0)
+      ) {
         useWalkthroughStore.getState().markChecklistItem("task");
       }
-
-      if (newlyCompleted > 0) {
-        const sessionStore = useSessionStore.getState();
-        for (let i = 0; i < newlyCompleted; i += 1) {
-          sessionStore.recordTaskCompleted();
-        }
-        notifyStatsUpdated();
-      }
     });
-
-    return unsubscribe;
   }, []);
 
-  // 3. Timer completions & partial-credit checkpoints -> Stats reactivity + Walkthrough
+  // 3. Timer starts and completions -> Walkthrough checklist
   useEffect(() => {
-    const unsubscribe = useTimerStore.subscribe((state, prevState) => {
+    return useTimerStore.subscribe((state, prevState) => {
       if (state.isRunning && !prevState.isRunning) {
         useWalkthroughStore.getState().markChecklistItem("timer");
       }
-
       if (state.totalCompletedFocusTimers > prevState.totalCompletedFocusTimers) {
         useWalkthroughStore.getState().markChecklistItem("complete");
-        notifyStatsUpdated();
-        return;
-      }
-
-      if (
-        state.creditedSecInSegment !== prevState.creditedSecInSegment ||
-        state.lastCheckpointAt !== prevState.lastCheckpointAt
-      ) {
-        notifyStatsUpdated();
       }
     });
-
-    return unsubscribe;
   }, []);
 
   // 4. Soundscapes -> Walkthrough checklist (`sound`)
@@ -200,7 +162,13 @@ export function useJustFocusWiring(
     const authStatusParam = params.get("auth");
     const authErrorParam = params.get("auth_error");
     if (authStatusParam || authErrorParam) {
-      if (authStatusParam === "confirmed") {
+      if (authStatusParam === "recovery") {
+        markOnboardingCompleted();
+        useAppStore.getState().openSettings("account");
+        useAppStore
+          .getState()
+          .pushToast("Choose your new password below.", { tone: "info" });
+      } else if (authStatusParam === "confirmed") {
         markOnboardingCompleted();
         useAppStore
           .getState()
@@ -208,7 +176,10 @@ export function useJustFocusWiring(
       } else if (authErrorParam) {
         useAppStore
           .getState()
-          .pushToast(`Sign-in failed: ${authErrorParam}`, { tone: "error" });
+          .pushToast(`Sign-in failed: ${authErrorParam}`, {
+            tone: "error",
+            durationMs: 9000,
+          });
       }
       params.delete("auth");
       params.delete("auth_error");
@@ -221,46 +192,20 @@ export function useJustFocusWiring(
     const supabase = getSupabaseBrowserClient();
     if (!supabase) return;
 
-    let active = true;
-    const applyUser = (
-      user: {
-        id: string;
-        email?: string | null;
-        user_metadata?: Record<string, unknown>;
-      } | null
-    ) => {
-      if (!active) return;
-      if (user) {
-        markOnboardingCompleted();
-        useAppStore.getState().setAuthUser({
-          id: user.id,
-          email: user.email ?? "",
-          firstName:
-            (user.user_metadata?.first_name as string | undefined) ?? null,
-          lastName:
-            (user.user_metadata?.last_name as string | undefined) ?? null,
-          dashboardName:
-            (user.user_metadata?.dashboard_name as string | undefined) ?? null,
-        });
-      } else {
-        useAppStore.getState().setAuthUser(null, "anonymous");
-      }
-    };
-
-    void supabase.auth.getUser().then(({ data }) => {
-      applyUser(data.user ?? null);
-    });
-
+    // The listener fires immediately with the saved session, then on every change.
+    // A separate getUser() call would sign the UI out whenever the network hiccups.
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, session) => {
-      applyUser(session?.user ?? null);
+      if (session?.user) {
+        markOnboardingCompleted();
+        useAppStore.getState().setAuthUser(toUserProfile(session.user));
+      } else {
+        useAppStore.getState().setAuthUser(null, "anonymous");
+      }
     });
 
-    return () => {
-      active = false;
-      subscription.unsubscribe();
-    };
+    return () => subscription.unsubscribe();
   }, []);
 
   return { activeFocusTask };

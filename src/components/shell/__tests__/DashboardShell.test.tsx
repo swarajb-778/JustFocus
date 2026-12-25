@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DashboardShell } from "@/components/shell/DashboardShell";
 import { useAppStore } from "@/store/useAppStore";
@@ -14,6 +14,9 @@ import { markOnboardingCompleted } from "@/features/onboarding";
 vi.mock("canvas-confetti", () => ({
   default: vi.fn(),
 }));
+
+/** Panels are downloaded on demand, which is slow the first time in tests. */
+const PANEL_LOAD = { timeout: 5_000 };
 
 describe("DashboardShell — Full Wave 3 Integration", () => {
   beforeEach(() => {
@@ -85,24 +88,28 @@ describe("DashboardShell — Full Wave 3 Integration", () => {
     replaceSpy.mockRestore();
   });
 
-  it("toggles bottom-left drawers (Tasks, Sounds & Music, Notepad) and keeps pinned Tasks visible in Focus", () => {
+  it("toggles bottom-left drawers (Tasks, Sounds & Music, Notepad) and keeps pinned Tasks visible in Focus", async () => {
     render(<DashboardShell initialMode="focus" />);
 
     // Open Tasks drawer
     fireEvent.click(screen.getByTestId("dock-tasks-btn"));
     expect(useAppStore.getState().activeDrawer).toBe("tasks");
-    expect(screen.getByTestId("tasks-drawer")).toBeTruthy();
+    expect(await screen.findByTestId("tasks-drawer", {}, PANEL_LOAD)).toBeTruthy();
 
     // Open Sounds & Music drawer
     fireEvent.click(screen.getByTestId("dock-sounds-btn"));
     expect(useAppStore.getState().activeDrawer).toBe("sounds");
-    expect(screen.getByRole("tab", { name: /^Sounds$/i })).toBeTruthy();
+    expect(
+      await screen.findByRole("tab", { name: /^Sounds$/i }, PANEL_LOAD)
+    ).toBeTruthy();
     expect(screen.getByRole("tab", { name: /Playlist Library/i })).toBeTruthy();
 
     // Open Notepad drawer
     fireEvent.click(screen.getByTestId("dock-notepad-btn"));
     expect(useAppStore.getState().activeDrawer).toBe("notepad");
-    expect(screen.getByRole("region", { name: /Notepad/i })).toBeTruthy();
+    expect(
+      await screen.findByRole("region", { name: /Notepad/i }, PANEL_LOAD)
+    ).toBeTruthy();
 
     // Close drawer, then enable Pin Tasks -> Tasks stays mounted with data-clear-keep="true"
     act(() => {
@@ -114,11 +121,12 @@ describe("DashboardShell — Full Wave 3 Integration", () => {
     expect(pinnedDrawer.getAttribute("data-clear-keep")).toBe("true");
   });
 
-  it("opens SettingsDrawer with all 13 tabs wired including Clock, Stats, and Quotes panels", () => {
+  it("opens SettingsDrawer with all 13 tabs wired including Clock, Stats, and Quotes panels", async () => {
     render(<DashboardShell initialMode="home" />);
 
     fireEvent.click(screen.getByRole("button", { name: /Open Settings/i }));
     expect(useAppStore.getState().settingsOpen).toBe(true);
+    await screen.findByRole("navigation", { name: /Settings sections/i }, PANEL_LOAD);
 
     // Verify Themes panel default content
     expect(screen.getByRole("heading", { name: /^Themes$/i })).toBeTruthy();
@@ -180,7 +188,7 @@ describe("DashboardShell — Full Wave 3 Integration", () => {
     expect(useAppStore.getState().dashboardMode).toBe("ambient");
   });
 
-  it("cross-wires active task into FocusTimerHero, dock count badge, and session completion tracking", () => {
+  it("cross-wires active task into FocusTimerHero, dock count badge, and session completion tracking", async () => {
     render(<DashboardShell initialMode="focus" />);
 
     let createdId = "";
@@ -206,7 +214,9 @@ describe("DashboardShell — Full Wave 3 Integration", () => {
       useSessionStore.getState().ensureSession();
       useTasksStore.getState().toggleComplete(createdId);
     });
-    expect(useSessionStore.getState().activeSession?.tasksCompleted).toBe(1);
+    await waitFor(() =>
+      expect(useSessionStore.getState().activeSession?.tasksCompleted).toBe(1)
+    );
     expect(screen.queryByTestId("dock-tasks-count")).toBeNull();
   });
 
@@ -215,5 +225,43 @@ describe("DashboardShell — Full Wave 3 Integration", () => {
     render(<DashboardShell initialMode="home" />);
 
     expect(document.documentElement.dataset.themeTone).toBe("light");
+  });
+
+  it.each([
+    ["dock-tasks-btn", "tasks"],
+    ["dock-sounds-btn", "sounds"],
+    ["dock-notepad-btn", "notepad"],
+  ] as const)("closes the panel of %s on a click anywhere else", async (button, drawer) => {
+    render(<DashboardShell initialMode="home" />);
+    const openDrawer = () => useAppStore.getState().activeDrawer;
+
+    fireEvent.pointerDown(screen.getByTestId(button));
+    fireEvent.click(screen.getByTestId(button));
+    expect(openDrawer()).toBe(drawer);
+
+    const panel = await waitFor(() => {
+      const found = document.querySelector('[data-slot="drawers"] section');
+      expect(found).not.toBeNull();
+      return found!;
+    }, PANEL_LOAD);
+    fireEvent.pointerDown(panel);
+    expect(openDrawer()).toBe(drawer);
+
+    fireEvent.pointerDown(screen.getByRole("main"));
+    expect(openDrawer()).toBeNull();
+  });
+
+  it("closes the tasks panel from the prompt below the timer that opened it", async () => {
+    render(<DashboardShell initialMode="focus" />);
+    const prompt = await screen.findByTestId("focus-active-task-line");
+    const button = prompt.closest("button") ?? prompt;
+    const pressPrompt = () => {
+      fireEvent.pointerDown(button);
+      fireEvent.click(button);
+    };
+    pressPrompt();
+    expect(useAppStore.getState().activeDrawer).toBe("tasks");
+    pressPrompt();
+    expect(useAppStore.getState().activeDrawer).toBeNull();
   });
 });

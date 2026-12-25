@@ -11,6 +11,11 @@ export const FIFTYTWO_BREAK_SECONDS = 17 * 60; // 1020s
 export const ANIMEDORO_DEFAULT_FOCUS_SECONDS = 40 * 60; // 2400s
 export const ANIMEDORO_DEFAULT_WATCH_SECONDS = 20 * 60; // 1200s
 export const PARTIAL_CREDIT_CHECKPOINT_SEC = 30;
+/**
+ * A stopwatch keeps counting while a phone is locked or a tab is closed, but after a
+ * longer gap than this it was simply forgotten.
+ */
+export const STOPWATCH_AWAY_LIMIT_SEC = 3 * 60 * 60;
 
 export interface ActiveFocusTask {
   ulid: string;

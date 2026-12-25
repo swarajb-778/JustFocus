@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { createJustFocusDb } from "@/db/indexedDb";
 import { useAppStore } from "@/store/useAppStore";
 import {
+  ACTIVE_SESSION_STORAGE_KEY,
   SESSION_IDLE_TIMEOUT_MS,
   STREAK_MILESTONES,
   calculateFocusStreak,
@@ -100,6 +101,59 @@ describe("JustFocus Sessions, 20-Min Idle Auto-End, Milestones & Review Modal", 
       expect(ended?.session.endReason).toBe("idle");
       expect(useSessionStore.getState().activeSession).toBeNull();
       expect((await db.getAllSessions())[0].endReason).toBe("idle");
+    });
+  });
+
+  describe("One session shared by several tabs", () => {
+    const start = 1_765_000_000_000;
+    const afterIdle = start + SESSION_IDLE_TIMEOUT_MS + 60_000;
+
+    /** What another tab saved; this tab's memory knows nothing about it. */
+    const saveFromOtherTab = (session: object | null) =>
+      session
+        ? window.localStorage.setItem(
+            ACTIVE_SESSION_STORAGE_KEY,
+            JSON.stringify(session)
+          )
+        : window.localStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY);
+
+    it("never replaces a session that another tab already ended", async () => {
+      const db = createJustFocusDb({ forceMemory: true });
+      const store = useSessionStore.getState();
+      store.setDbAdapter(db);
+      const { id } = store.ensureSession(start);
+      await db.putSession({
+        id, startedAt: start, endedAt: start + 1500_000, focusSeconds: 1500,
+        breakSeconds: 0, timersCompleted: 1, tasksCompleted: 0, endReason: "manual",
+      });
+      const next = { id: "next", startedAt: afterIdle, lastActivityAt: afterIdle };
+      saveFromOtherTab(next);
+
+      expect(await store.checkIdleTimeout({ now: afterIdle, db })).toBeNull();
+      expect((await db.getSession(id))?.focusSeconds).toBe(1500);
+      expect(useSessionStore.getState().activeSession?.id).toBe("next");
+    });
+
+    it("adds to the progress of another tab instead of overwriting it", () => {
+      const store = useSessionStore.getState();
+      const session = store.ensureSession(start);
+      saveFromOtherTab({ ...session, focusSeconds: 1500, lastActivityAt: start + 1 });
+      store.recordTaskCompleted(start + 2);
+      store.recordFocusProgress(30, start + 3);
+      expect(useSessionStore.getState().activeSession).toMatchObject({
+        focusSeconds: 1530,
+        tasksCompleted: 1,
+      });
+    });
+
+    it("keeps working from memory while storage is full", () => {
+      const store = useSessionStore.getState();
+      vi.spyOn(window.localStorage, "setItem").mockImplementation(() => {
+        throw new DOMException("full", "QuotaExceededError");
+      });
+      store.recordFocusProgress(30, start);
+      store.recordFocusProgress(30, start + 1);
+      expect(useSessionStore.getState().activeSession?.focusSeconds).toBe(60);
     });
   });
 

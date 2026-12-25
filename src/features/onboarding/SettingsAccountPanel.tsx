@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   Cloud,
   CloudOff,
-  Download,
   LogOut,
   RefreshCw,
   User,
@@ -16,11 +15,24 @@ import {
 } from "@/lib/supabase/client";
 import { useAppStore } from "@/store/useAppStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
-import { useTasksStore } from "@/features/tasks/useTasksStore";
-import { justFocusDb } from "@/db/indexedDb";
-import { calculateFocusStreak } from "@/features/sessions/useSessionManager";
-
-const LOCAL_PROFILE_STORAGE_KEY = "justfocus_profile_v1";
+import {
+  sendPasswordReset,
+  signInWithEmail,
+  signInWithGoogle,
+  signOutThisDevice,
+  signUpWithEmail,
+  type AuthResult,
+} from "@/lib/supabase/auth";
+import { getErrorMessage } from "@/lib/supabase/rows";
+import { syncNow, useCloudSyncStore } from "@/features/sync";
+import { readSyncMeta } from "@/features/sync/localWorkspace";
+import { PasswordForm } from "./PasswordForm";
+import {
+  detectBrowserTimezone,
+  readLocalProfile,
+  writeLocalProfile,
+  type LocalProfileDraft,
+} from "./localProfile";
 
 const COMMON_TIMEZONES = [
   "UTC",
@@ -44,65 +56,20 @@ const COMMON_TIMEZONES = [
   "Pacific/Auckland",
 ] as const;
 
-interface LocalProfileDraft {
-  firstName: string;
-  lastName: string;
-  email: string;
-  timezone: string;
-}
-
-function detectBrowserTimezone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  } catch {
-    return "UTC";
-  }
-}
-
-function readLocalProfile(): LocalProfileDraft {
-  const defaultTz = detectBrowserTimezone();
-  if (typeof window === "undefined") {
-    return { firstName: "", lastName: "", email: "", timezone: defaultTz };
-  }
-  try {
-    const raw = window.localStorage.getItem(LOCAL_PROFILE_STORAGE_KEY);
-    if (!raw) {
-      return { firstName: "", lastName: "", email: "", timezone: defaultTz };
-    }
-    const parsed = JSON.parse(raw) as Partial<LocalProfileDraft>;
-    return {
-      firstName: parsed.firstName ?? "",
-      lastName: parsed.lastName ?? "",
-      email: parsed.email ?? "",
-      timezone: parsed.timezone || defaultTz,
-    };
-  } catch {
-    return { firstName: "", lastName: "", email: "", timezone: defaultTz };
-  }
-}
-
-function writeLocalProfile(profile: LocalProfileDraft): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(
-      LOCAL_PROFILE_STORAGE_KEY,
-      JSON.stringify(profile)
-    );
-  } catch {
-    // Ignore storage errors
-  }
-}
+const EMPTY_PROFILE: LocalProfileDraft = {
+  firstName: "",
+  lastName: "",
+  email: "",
+  timezone: detectBrowserTimezone(),
+};
 
 export function SettingsAccountPanel() {
   const cloudConfigured = isSupabaseConfigured();
   const auth = useAppStore((s) => s.auth);
-  const setAuthUser = useAppStore((s) => s.setAuthUser);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const settings = useSettingsStore((s) => s.settings);
   const setSetting = useSettingsStore((s) => s.setSetting);
-  const replaceAllSettings = useSettingsStore((s) => s.replaceAllSettings);
-  const tasks = useTasksStore((s) => s.tasks);
+  const sync = useCloudSyncStore();
 
   const [authMode, setAuthMode] = useState<"login" | "signup">("login");
   const [authEmail, setAuthEmail] = useState("");
@@ -116,274 +83,136 @@ export function SettingsAccountPanel() {
   );
   const [profileSaved, setProfileSaved] = useState(false);
 
-  const [syncBusy, setSyncBusy] = useState(false);
-  const [syncStatusMessage, setSyncStatusMessage] = useState<string | null>(
-    null
-  );
-
   const timezoneOptions = useMemo(() => {
     const detected = detectBrowserTimezone();
     const set = new Set<string>([...COMMON_TIMEZONES, detected, profile.timezone]);
     return Array.from(set).filter(Boolean).sort();
   }, [profile.timezone]);
 
-  // Hydrate Supabase auth session on mount when configured
+  const isSignedIn = auth.status === "authenticated" && auth.user !== null;
+  const userId = isSignedIn ? (auth.user?.id ?? null) : null;
+
+  // Show the profile saved on any of the account's devices
   useEffect(() => {
-    if (!cloudConfigured) return;
     const supabase = getSupabaseBrowserClient();
-    if (!supabase) return;
+    if (!supabase || !userId) return;
+
+    // Right after switching accounts this device may still hold someone else's name
+    const { ownerId } = readSyncMeta();
+    const isOwnDraft = ownerId === null || ownerId === userId;
+    const draft = isOwnDraft ? readLocalProfile() : EMPTY_PROFILE;
+    setProfile(draft);
 
     let active = true;
-    void supabase.auth.getUser().then(({ data }) => {
-      if (!active) return;
-      if (data.user) {
-        setAuthUser({
-          id: data.user.id,
-          email: data.user.email ?? "",
-          firstName:
-            (data.user.user_metadata?.first_name as string | undefined) ?? null,
-          lastName:
-            (data.user.user_metadata?.last_name as string | undefined) ?? null,
+    void supabase
+      .from("profiles")
+      .select("first_name, last_name, timezone")
+      .eq("id", userId)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (!active || !data) return;
+        setProfile({
+          ...draft,
+          firstName: data.first_name ?? draft.firstName,
+          lastName: data.last_name ?? draft.lastName,
+          // "UTC" is the column's default, so it means nothing was chosen yet
+          timezone: data.timezone === "UTC" ? draft.timezone : data.timezone,
         });
-        setProfile((prev) => ({
-          ...prev,
-          email: data.user?.email ?? prev.email,
-        }));
-      }
-    });
-
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (session?.user) {
-        setAuthUser({
-          id: session.user.id,
-          email: session.user.email ?? "",
-        });
-      } else {
-        setAuthUser(null, "anonymous");
-      }
-    });
-
+      });
     return () => {
       active = false;
-      subscription.unsubscribe();
     };
-  }, [cloudConfigured, setAuthUser]);
+  }, [userId]);
 
-  const isSignedIn = auth.status === "authenticated" && auth.user !== null;
-
-  const handleAuthSubmit = async (e: FormEvent) => {
-    e.preventDefault();
+  const runAuth = async (action: () => Promise<AuthResult>) => {
     setAuthError(null);
     setAuthMessage(null);
-
-    const supabase = getSupabaseBrowserClient();
-    if (!supabase) {
-      setAuthMessage(
-        "Supabase keys are not configured yet. JustFocus works 100% locally in your browser."
-      );
-      return;
-    }
-
     setAuthBusy(true);
     try {
-      if (authMode === "login") {
-        const { data, error } = await supabase.auth.signInWithPassword({
-          email: authEmail.trim(),
-          password: authPassword,
-        });
-        if (error) {
-          setAuthError(error.message);
-          return;
-        }
-        if (data.user) {
-          setAuthUser({
-            id: data.user.id,
-            email: data.user.email ?? authEmail.trim(),
-          });
-        }
-        setAuthPassword("");
-        pushToast("Signed in successfully!", { tone: "success" });
-      } else {
-        const { data, error } = await supabase.auth.signUp({
-          email: authEmail.trim(),
-          password: authPassword,
-          options: {
-            emailRedirectTo:
-              typeof window !== "undefined"
-                ? `${window.location.origin}/auth/callback`
-                : undefined,
-          },
-        });
-        if (error) {
-          setAuthError(error.message);
-          return;
-        }
-        if (data.user && data.session) {
-          setAuthUser({
-            id: data.user.id,
-            email: data.user.email ?? authEmail.trim(),
-          });
-          pushToast("Account created and signed in!", { tone: "success" });
-        } else {
-          setAuthMessage(
-            "Check your email inbox to confirm your new account."
-          );
-        }
-        setAuthPassword("");
-      }
+      const result = await action();
+      setAuthError(result.error ?? null);
+      setAuthMessage(result.notice ?? null);
+      return !result.error && !result.notice;
+    } catch {
+      setAuthError("Network error. Check your connection and try again.");
+      return false;
     } finally {
       setAuthBusy(false);
     }
   };
 
-  const handleGoogleSignIn = async () => {
-    setAuthError(null);
-    setAuthMessage(null);
-    const supabase = getSupabaseBrowserClient();
-    if (!supabase) {
-      setAuthMessage(
-        "Supabase keys are not configured yet. JustFocus works 100% locally in your browser."
-      );
+  const handleAuthSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const email = authEmail.trim();
+    const signedIn = await runAuth(() =>
+      authMode === "login"
+        ? signInWithEmail(email, authPassword)
+        : signUpWithEmail(email, authPassword)
+    );
+    if (signedIn) {
+      setAuthPassword("");
+      pushToast("Signed in. Syncing your data…", { tone: "success" });
+    }
+  };
+
+  const handleForgotPassword = () => {
+    const email = authEmail.trim();
+    if (!email) {
+      setAuthError("Enter your email address first.");
       return;
     }
-
-    setAuthBusy(true);
-    const { error } = await supabase.auth.signInWithOAuth({
-      provider: "google",
-      options: {
-        redirectTo:
-          typeof window !== "undefined"
-            ? `${window.location.origin}/auth/callback`
-            : undefined,
-      },
-    });
-    setAuthBusy(false);
-
-    if (error) {
-      setAuthError(error.message);
-    }
+    void runAuth(() => sendPasswordReset(email));
   };
 
   const handleSignOut = async () => {
-    const supabase = getSupabaseBrowserClient();
-    if (supabase) {
-      await supabase.auth.signOut();
-    }
-    setAuthUser(null, "anonymous");
-    pushToast("Signed out. Local data remains saved on this device.", {
-      tone: "info",
-    });
+    // Upload the latest changes first, so nothing stays behind on this device
+    await syncNow({ hasNewChanges: true });
+    const { error } = await signOutThisDevice();
+    pushToast(
+      error ?? "Signed out. Local data remains saved on this device.",
+      { tone: error ? "error" : "info" }
+    );
   };
 
-  const handleSaveProfile = (e: FormEvent) => {
+  const handleSaveProfile = async (e: FormEvent) => {
     e.preventDefault();
+    const firstName = profile.firstName.trim();
     writeLocalProfile(profile);
-    if (profile.firstName.trim()) {
-      setSetting("extras", "dashboardName", profile.firstName.trim());
+    if (firstName) setSetting("extras", "dashboardName", firstName);
+
+    const supabase = getSupabaseBrowserClient();
+    if (supabase && userId) {
+      const { error } = await supabase.from("profiles").upsert({
+        id: userId,
+        email: auth.user?.email,
+        first_name: firstName || null,
+        last_name: profile.lastName.trim() || null,
+        dashboard_name: firstName || null,
+        timezone: profile.timezone,
+      });
+      if (error) {
+        pushToast(
+          `Saved on this device only: ${getErrorMessage(error, "cloud error")}`,
+          { tone: "warning" }
+        );
+        return;
+      }
     }
     setProfileSaved(true);
     pushToast("Profile saved.", { tone: "success" });
     window.setTimeout(() => setProfileSaved(false), 2000);
   };
 
-  const handleCloudSyncPush = async () => {
-    setSyncBusy(true);
-    setSyncStatusMessage(null);
-    try {
-      const [stats, sessions] = await Promise.all([
-        justFocusDb.getAllStats(),
-        justFocusDb.getAllSessions(),
-      ]);
-      const streakCalc = calculateFocusStreak(stats);
-      const res = await fetch("/api/sync", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          profile: {
-            firstName: profile.firstName || null,
-            lastName: profile.lastName || null,
-            email: auth.user?.email || profile.email || undefined,
-            dashboardName: settings.extras.dashboardName,
-            timezone: profile.timezone,
-          },
-          settings,
-          tasks,
-          stats,
-          sessions,
-          streak: {
-            currentStreak: streakCalc.streakLength,
-            longestStreak: streakCalc.streakLength,
-            lastActiveDate:
-              stats.length > 0 ? stats[stats.length - 1].date : null,
-          },
-        }),
-      });
-
-      const data = (await res.json()) as {
-        ok?: boolean;
-        mode?: "local" | "cloud";
-        configured?: boolean;
-        error?: string;
-        syncedAt?: string;
-      };
-
-      if (data.mode === "local" || data.configured === false) {
-        setSyncStatusMessage(
-          "Local-only mode: data is safely stored in your browser. Add Supabase keys to enable cloud sync."
-        );
-      } else if (!res.ok || !data.ok) {
-        setSyncStatusMessage(data.error ?? "Cloud sync failed.");
-      } else {
-        setSyncStatusMessage(
-          `Synced to cloud at ${new Date(
-            data.syncedAt ?? Date.now()
-          ).toLocaleTimeString()}.`
-        );
-        pushToast("Synced to cloud!", { tone: "success" });
-      }
-    } catch {
-      setSyncStatusMessage("Network error while syncing.");
-    } finally {
-      setSyncBusy(false);
-    }
-  };
-
-  const handleCloudSyncPull = async () => {
-    setSyncBusy(true);
-    setSyncStatusMessage(null);
-    try {
-      const res = await fetch("/api/sync");
-      const data = (await res.json()) as {
-        ok?: boolean;
-        mode?: "local" | "cloud";
-        configured?: boolean;
-        error?: string;
-        data?: {
-          settings?: typeof settings | null;
-        };
-      };
-
-      if (data.mode === "local" || data.configured === false) {
-        setSyncStatusMessage(
-          "Running in local-only mode — nothing to pull until Supabase is configured."
-        );
-      } else if (!res.ok || !data.ok) {
-        setSyncStatusMessage(data.error ?? "Could not pull from cloud.");
-      } else {
-        if (data.data?.settings) {
-          replaceAllSettings(data.data.settings);
-        }
-        setSyncStatusMessage("Pulled latest workspace settings from cloud.");
-        pushToast("Restored cloud settings.", { tone: "success" });
-      }
-    } catch {
-      setSyncStatusMessage("Network error while fetching cloud backup.");
-    } finally {
-      setSyncBusy(false);
-    }
-  };
+  const isSyncing = sync.status === "syncing";
+  const syncMessage = !cloudConfigured
+    ? "Local-only mode: data is safely stored in your browser."
+    : !isSignedIn
+      ? "Sign in to sync across your devices."
+      : sync.status === "error"
+        ? `Couldn't sync: ${sync.error}`
+        : sync.lastSyncedAt
+          ? `Everything is synced. Last checked at ${new Date(sync.lastSyncedAt).toLocaleTimeString()}.`
+          : "Syncing your data…";
 
   return (
     <div
@@ -417,7 +246,7 @@ export function SettingsAccountPanel() {
                   </span>
                 </div>
                 <p className="text-xs text-[var(--jf-fg-muted)]">
-                  Cloud sync is ready across your devices.
+                  Your data syncs automatically across your devices.
                 </p>
               </div>
             </div>
@@ -430,7 +259,14 @@ export function SettingsAccountPanel() {
               <LogOut className="size-3.5" aria-hidden="true" />
               <span>Sign out</span>
             </button>
+            <div className="w-full">
+              <PasswordForm email={auth.user.email} />
+            </div>
           </div>
+        ) : auth.status === "loading" ? (
+          <p role="status" className="text-xs text-[var(--jf-fg-muted)]">
+            Checking your sign-in…
+          </p>
         ) : (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -481,7 +317,7 @@ export function SettingsAccountPanel() {
                 <button
                   type="button"
                   disabled={authBusy}
-                  onClick={() => void handleGoogleSignIn()}
+                  onClick={() => void runAuth(signInWithGoogle)}
                   className="flex w-full items-center justify-center gap-2.5 rounded-xl bg-white px-4 py-2 text-xs font-semibold text-[#111118] shadow-sm transition-colors hover:bg-white/92 disabled:opacity-60 sm:w-auto"
                 >
                   <svg className="size-3.5" viewBox="0 0 24 24" aria-hidden="true">
@@ -512,6 +348,7 @@ export function SettingsAccountPanel() {
                   <input
                     type="email"
                     required
+                    autoComplete="email"
                     value={authEmail}
                     onChange={(e) => setAuthEmail(e.target.value)}
                     placeholder="Email address"
@@ -522,13 +359,16 @@ export function SettingsAccountPanel() {
                     type="password"
                     required
                     minLength={6}
+                    autoComplete={
+                      authMode === "login" ? "current-password" : "new-password"
+                    }
                     value={authPassword}
                     onChange={(e) => setAuthPassword(e.target.value)}
                     placeholder="Password"
                     aria-label="Account password"
                     className="rounded-xl border border-[var(--jf-border-hover)] bg-white/[0.04] px-3 py-2 text-sm text-white placeholder:text-[var(--jf-fg-subtle)] focus:border-[var(--jf-accent)] focus:outline-none"
                   />
-                  <div className="sm:col-span-2">
+                  <div className="flex items-center gap-4 sm:col-span-2">
                     <button
                       type="submit"
                       disabled={authBusy}
@@ -539,6 +379,14 @@ export function SettingsAccountPanel() {
                         : authMode === "login"
                           ? "Sign in with email"
                           : "Create account"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={authBusy}
+                      onClick={handleForgotPassword}
+                      className="text-xs text-[var(--jf-fg-muted)] underline decoration-white/30 underline-offset-2 transition-colors hover:text-white"
+                    >
+                      Forgot password?
                     </button>
                   </div>
                 </form>
@@ -580,10 +428,10 @@ export function SettingsAccountPanel() {
       <section className="rounded-2xl border border-[var(--jf-border)] bg-[var(--jf-bg-card)] p-5">
         <h3 className="text-sm font-semibold text-white">Profile</h3>
         <p className="mt-0.5 text-xs text-[var(--jf-fg-muted)]">
-          Personal details used for greetings and daily streak boundaries.
+          Personal details used for your account and greetings.
         </p>
 
-        <form onSubmit={handleSaveProfile} className="mt-4 space-y-4">
+        <form onSubmit={(e) => void handleSaveProfile(e)} className="mt-4 space-y-4">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
               <label
@@ -693,45 +541,34 @@ export function SettingsAccountPanel() {
             <div>
               <h3 className="text-sm font-semibold text-white">Cloud Sync</h3>
               <p className="text-xs text-[var(--jf-fg-muted)]">
-                Sync settings, tasks, focus stats, sessions, and daily streaks.
+                Settings, tasks, notes, focus stats and streaks sync automatically.
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          {isSignedIn && (
             <button
               type="button"
-              disabled={syncBusy}
-              onClick={() => void handleCloudSyncPush()}
+              disabled={isSyncing}
+              onClick={() => void syncNow()}
               className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--jf-border-hover)] bg-white/[0.06] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-white/[0.12] disabled:opacity-50"
             >
               <RefreshCw
-                className={`size-3.5 ${syncBusy ? "animate-spin" : ""}`}
+                className={`size-3.5 ${isSyncing ? "animate-spin" : ""}`}
                 aria-hidden="true"
               />
-              <span>{syncBusy ? "Syncing…" : "Sync now"}</span>
+              <span>{isSyncing ? "Syncing…" : "Sync now"}</span>
             </button>
-
-            <button
-              type="button"
-              disabled={syncBusy}
-              onClick={() => void handleCloudSyncPull()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--jf-border)] bg-white/[0.03] px-3 py-2 text-xs font-medium text-[var(--jf-fg-muted)] transition-colors hover:bg-white/[0.08] hover:text-white disabled:opacity-50"
-            >
-              <Download className="size-3.5" aria-hidden="true" />
-              <span>Pull backup</span>
-            </button>
-          </div>
+          )}
         </div>
 
-        {syncStatusMessage && (
-          <p
-            data-testid="cloud-sync-status"
-            className="mt-3 rounded-xl border border-[var(--jf-border)] bg-white/[0.03] px-3.5 py-2.5 text-xs text-[var(--jf-fg-muted)]"
-          >
-            {syncStatusMessage}
-          </p>
-        )}
+        <p
+          role="status"
+          data-testid="cloud-sync-status"
+          className="mt-3 rounded-xl border border-[var(--jf-border)] bg-white/[0.03] px-3.5 py-2.5 text-xs text-[var(--jf-fg-muted)]"
+        >
+          {syncMessage}
+        </p>
       </section>
     </div>
   );

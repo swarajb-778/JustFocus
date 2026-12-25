@@ -153,4 +153,50 @@ describe("Shared Timer Rooms feature", () => {
     fireEvent.click(screen.getByRole("button", { name: "Unmute sounds" }));
     expect(useAppStore.getState().roomMutedSounds).toBe(false);
   });
+
+  describe("a host who reloads the page", () => {
+    const HOSTED_KEY = "justfocus_hosted_room_v1";
+    const reply = (status: number, body: unknown = {}) =>
+      vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async () => new Response(JSON.stringify(body), { status }));
+
+    beforeEach(() => {
+      window.sessionStorage.setItem(
+        HOSTED_KEY,
+        JSON.stringify({ id: SAMPLE_ROOM.id, ownerToken: "secret" })
+      );
+    });
+
+    it("gets control of the room back", async () => {
+      reply(200, SAMPLE_ROOM);
+      expect(await useRoomManagerStore.getState().resumeHostedRoom()).toBe(true);
+      expect(useRoomManagerStore.getState()).toMatchObject({
+        isHost: true,
+        activeRoom: { id: SAMPLE_ROOM.id },
+      });
+    });
+
+    it("keeps the proof of ownership through a temporary failure and retries", async () => {
+      vi.useFakeTimers();
+      try {
+        reply(503);
+        expect(await useRoomManagerStore.getState().resumeHostedRoom()).toBe(true);
+        expect(window.sessionStorage.getItem(HOSTED_KEY)).toContain("secret");
+
+        reply(200, SAMPLE_ROOM);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(useRoomManagerStore.getState().isHost).toBe(true);
+      } finally {
+        useRoomManagerStore.getState().resetRoomManagerForTest();
+        vi.useRealTimers();
+      }
+    });
+
+    it("forgets a room that no longer exists", async () => {
+      reply(404);
+      expect(await useRoomManagerStore.getState().resumeHostedRoom()).toBe(false);
+      expect(window.sessionStorage.getItem(HOSTED_KEY)).toBeNull();
+    });
+  });
 });

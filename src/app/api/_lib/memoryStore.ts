@@ -11,6 +11,17 @@ import type {
 } from "@/types";
 
 export const PRESENCE_TTL_MS = 60_000;
+/** How stale a participant's heartbeat may get before it is written again. */
+export const PRESENCE_REFRESH_MS = 20_000;
+/** Heartbeats touch the room, so this long without one means everybody left. */
+const ROOM_EXPIRY_MS = 12 * 60 * 60 * 1000;
+const MAX_DURATION_SEC = 24 * 60 * 60;
+const MAX_SHARED_VIDEOS = 10;
+const MAX_FIELD_LENGTH = 200;
+
+export function isRoomExpired(updatedAt: string, now = Date.now()): boolean {
+  return now - Date.parse(updatedAt) > ROOM_EXPIRY_MS;
+}
 
 export const VALID_SHARE_GROUPS: ReadonlySet<ShareGroupId> = new Set([
   "theme",
@@ -27,6 +38,15 @@ export const VALID_TIMER_MODES: ReadonlySet<TimerMode> = new Set([
   "stopwatch",
   "animedoro",
   "fiftytwo",
+  "task",
+]);
+
+const VALID_TIMER_PHASES: ReadonlySet<TimerPhase> = new Set([
+  "pomodoro",
+  "shortBreak",
+  "longBreak",
+  "countdown",
+  "stopwatch",
   "task",
 ]);
 
@@ -82,6 +102,51 @@ export function generateShortId(length = 8): string {
   return out;
 }
 
+function toBoundedInt(value: unknown, max: number): number | undefined {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.min(max, Math.max(0, Math.round(value)))
+    : undefined;
+}
+
+/** Keeps only known, well-typed and bounded fields of a client's timer state. */
+export function sanitizeRoomState(raw: unknown): Partial<RoomState> {
+  if (!raw || typeof raw !== "object") return {};
+  const input = raw as Record<string, unknown>;
+  const durationSec = toBoundedInt(input.durationSec, MAX_DURATION_SEC);
+  const remainingSec = toBoundedInt(input.remainingSec, MAX_DURATION_SEC);
+  const cycleCount = toBoundedInt(input.cycleCount, 1000);
+  return {
+    ...(VALID_ROOM_ACTIONS.has(input.action as RoomTimerAction)
+      ? { action: input.action as RoomTimerAction }
+      : {}),
+    ...(VALID_TIMER_PHASES.has(input.phase as TimerPhase)
+      ? { phase: input.phase as TimerPhase }
+      : {}),
+    ...(VALID_TIMER_MODES.has(input.mode as TimerMode)
+      ? { mode: input.mode as TimerMode }
+      : {}),
+    ...(durationSec !== undefined ? { durationSec } : {}),
+    ...(remainingSec !== undefined ? { remainingSec } : {}),
+    ...(cycleCount !== undefined ? { cycleCount } : {}),
+    ...(typeof input.isRunning === "boolean"
+      ? { isRunning: input.isRunning }
+      : {}),
+  };
+}
+
+/** Copies plain, bounded values only, so shared payloads can't smuggle blobs. */
+function pickPrimitives<T extends object>(value: T): T {
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      ([, field]) =>
+        field === null ||
+        typeof field === "boolean" ||
+        (typeof field === "number" && Number.isFinite(field)) ||
+        (typeof field === "string" && field.length <= MAX_FIELD_LENGTH)
+    )
+  ) as T;
+}
+
 /**
  * Strips private/non-shareable fields from a settings overlay before persisting
  * a shared preset or shared room snapshot.
@@ -94,23 +159,28 @@ export function sanitizeSharedOverlay(
   const clean: PartialSettingsOverlay = {};
 
   if (input.homeTheme && typeof input.homeTheme === "object") {
-    clean.homeTheme = { ...input.homeTheme };
+    clean.homeTheme = pickPrimitives(input.homeTheme);
   }
   if (input.focusTheme && typeof input.focusTheme === "object") {
-    clean.focusTheme = { ...input.focusTheme };
+    clean.focusTheme = pickPrimitives(input.focusTheme);
   }
   if (input.ambientTheme && typeof input.ambientTheme === "object") {
-    clean.ambientTheme = { ...input.ambientTheme };
+    clean.ambientTheme = pickPrimitives(input.ambientTheme);
   }
   if (input.appearance && typeof input.appearance === "object") {
-    clean.appearance = { ...input.appearance };
+    clean.appearance = pickPrimitives(input.appearance);
   }
   if (input.themes && Array.isArray(input.themes.videos)) {
-    clean.themes = { videos: [...input.themes.videos] };
+    clean.themes = {
+      videos: input.themes.videos
+        .filter((video) => video && typeof video === "object")
+        .slice(0, MAX_SHARED_VIDEOS)
+        .map(pickPrimitives),
+    };
   }
   if (input.pomodorotimer && typeof input.pomodorotimer === "object") {
     const t = input.pomodorotimer;
-    clean.pomodorotimer = {
+    clean.pomodorotimer = pickPrimitives({
       ...(t.mode !== undefined ? { mode: t.mode } : {}),
       ...(t.pomodoroDuration !== undefined ? { pomodoroDuration: t.pomodoroDuration } : {}),
       ...(t.shortBreakDuration !== undefined ? { shortBreakDuration: t.shortBreakDuration } : {}),
@@ -127,10 +197,10 @@ export function sanitizeSharedOverlay(
       ...(t.flipTimerTheme !== undefined ? { flipTimerTheme: t.flipTimerTheme } : {}),
       ...(t.timerStyle !== undefined ? { timerStyle: t.timerStyle } : {}),
       ...(t.showNumericTimer !== undefined ? { showNumericTimer: t.showNumericTimer } : {}),
-    };
+    });
   }
   if (input.clock && typeof input.clock === "object") {
-    clean.clock = { ...input.clock };
+    clean.clock = pickPrimitives(input.clock);
   }
   if (input.sounds && Array.isArray(input.sounds.active)) {
     clean.sounds = {
@@ -144,14 +214,14 @@ export function sanitizeSharedOverlay(
     };
   }
   if (input.music && typeof input.music === "object") {
-    clean.music = {
+    clean.music = pickPrimitives({
       ...(input.music.showSpotify !== undefined ? { showSpotify: input.music.showSpotify } : {}),
       ...(input.music.playlist !== undefined ? { playlist: input.music.playlist } : {}),
       ...(input.music.lastFavorite !== undefined ? { lastFavorite: input.music.lastFavorite } : {}),
-    };
+    });
   }
   if (input.quotes && typeof input.quotes === "object") {
-    clean.quotes = { ...input.quotes };
+    clean.quotes = pickPrimitives(input.quotes);
   }
 
   return clean;

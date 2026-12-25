@@ -30,8 +30,10 @@ import {
   Pin,
   Plus,
   Settings,
+  X,
 } from "lucide-react";
 import type { TaskItem } from "@/types";
+import { PINNED_TASKS_QUERY, useMediaQuery } from "@/hooks/useMediaQuery";
 import { useAppStore } from "@/store/useAppStore";
 import {
   useEffectiveSettings,
@@ -45,7 +47,6 @@ import {
   getTaskEtaSummary,
   getTaskSubtasks,
   getTopLevelTasks,
-  useTasksCloudSync,
   useTasksStore,
 } from "./useTasksStore";
 import {
@@ -114,7 +115,6 @@ function LaterBar({
 }
 
 export function TasksDrawer({ className = "" }: TasksDrawerProps) {
-  useTasksCloudSync();
 
   const dashboardMode = useAppStore((s) => s.dashboardMode);
   const openSettings = useAppStore((s) => s.openSettings);
@@ -249,7 +249,8 @@ export function TasksDrawer({ className = "" }: TasksDrawerProps) {
   });
 
   const pinTasks = effectiveSettings.pomodorotimer.pinTasks;
-  const isPinnedLayout = pinTasks && dashboardMode === "focus";
+  const canPin = useMediaQuery(PINNED_TASKS_QUERY, true);
+  const isPinnedLayout = canPin && pinTasks && dashboardMode === "focus";
 
   const triggerNudge = useCallback((ulid: string) => {
     setNudgedUlid(ulid);
@@ -279,6 +280,11 @@ export function TasksDrawer({ className = "" }: TasksDrawerProps) {
     const created = addTask({ later: false });
     setFocusTargetUlid(created.ulid);
   }, [todayParents, tasks, triggerNudge, addTask]);
+
+  const handleClose = () => {
+    if (isPinnedLayout) setSetting("pomodorotimer", "pinTasks", false);
+    useAppStore.getState().setActiveDrawer(null);
+  };
 
   const handleStarterType = useCallback(
     (initialValue: string) => {
@@ -458,7 +464,7 @@ export function TasksDrawer({ className = "" }: TasksDrawerProps) {
       className={`jf-glass-panel flex flex-col overflow-hidden text-left transition-all duration-300 ${
         isPinnedLayout
           ? "w-[min(92vw,372px)] max-h-[min(68vh,540px)] lg:fixed lg:bottom-20 lg:left-4 lg:top-20 lg:z-[var(--jf-z-drawer)] lg:max-h-none lg:w-[356px]"
-          : "w-[min(92vw,372px)] max-h-[min(68vh,540px)]"
+          : "w-[min(92vw,372px)] max-h-[min(68dvh,540px)] max-sm:max-h-[calc(100dvh-11rem)]"
       } ${className}`}
     >
       {/* Header */}
@@ -491,7 +497,7 @@ export function TasksDrawer({ className = "" }: TasksDrawerProps) {
                 : "Pin task list in Focus mode"
             }
             onClick={() => setSetting("pomodorotimer", "pinTasks", !pinTasks)}
-            className={`flex size-8 items-center justify-center rounded-lg border transition-colors ${
+            className={`flex size-8 items-center justify-center rounded-lg border transition-colors max-lg:hidden ${
               pinTasks
                 ? "border-[var(--jf-accent)]/60 bg-[var(--jf-accent)]/25 text-[#c4b5fd] shadow-sm shadow-[#7432ff]/25"
                 : "border-[var(--jf-border)] bg-white/[0.04] text-[var(--jf-fg-muted)] hover:border-[var(--jf-border-hover)] hover:bg-white/10 hover:text-white"
@@ -508,6 +514,16 @@ export function TasksDrawer({ className = "" }: TasksDrawerProps) {
             className="flex size-8 items-center justify-center rounded-lg border border-[var(--jf-border)] bg-white/[0.04] text-[var(--jf-fg-muted)] transition-colors hover:border-[var(--jf-border-hover)] hover:bg-white/10 hover:text-white"
           >
             <Settings className="size-3.5" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            aria-label="Close tasks"
+            title="Close"
+            onClick={handleClose}
+            className="flex size-8 items-center justify-center rounded-lg text-[var(--jf-fg-muted)] transition-colors hover:bg-white/10 hover:text-white"
+          >
+            <X className="size-4" aria-hidden="true" />
           </button>
         </div>
       </header>
@@ -565,12 +581,17 @@ export function TasksDrawer({ className = "" }: TasksDrawerProps) {
                     />
                     <input
                       type="text"
-                      value=""
                       placeholder="Add a task"
                       aria-label={`Add a task slot ${slotIdx + 1}`}
                       onChange={(e) => {
-                        if (e.target.value.length > 0) {
+                        const { isComposing } = e.nativeEvent as InputEvent;
+                        if (e.target.value.length > 0 && !isComposing) {
                           handleStarterType(e.target.value);
+                        }
+                      }}
+                      onCompositionEnd={(e) => {
+                        if (e.currentTarget.value.length > 0) {
+                          handleStarterType(e.currentTarget.value);
                         }
                       }}
                       className="min-w-0 flex-1 bg-transparent text-[13px] text-white placeholder:text-[var(--jf-fg-subtle)] focus:outline-none"

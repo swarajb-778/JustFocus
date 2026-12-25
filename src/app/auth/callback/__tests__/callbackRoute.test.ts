@@ -10,12 +10,21 @@ describe("GET /auth/callback", () => {
     expect(res.headers.get("location")).toBe("https://justfocus-three.vercel.app/");
   });
 
-  it("blocks open redirect attempts in the next query parameter", async () => {
+  it.each([
+    "//evil.example/phish",
+    "/%5Cevil.example",
+    "/%09/evil.example",
+    "/%0A/evil.example",
+    "https://evil.example",
+    "/a/..//evil.example",
+    "//",
+  ])("blocks the open redirect attempt next=%s", async (next) => {
     const req = new NextRequest(
-      "https://justfocus-three.vercel.app/auth/callback?next=//evil.example/phish"
+      `https://justfocus-three.vercel.app/auth/callback?next=${next}&error=x`
     );
     const res = await GET(req);
-    expect(res.headers.get("location")).toBe("https://justfocus-three.vercel.app/");
+    const location = new URL(res.headers.get("location") ?? "");
+    expect(location.origin).toBe("https://justfocus-three.vercel.app");
   });
 
   it("preserves safe relative next paths", async () => {

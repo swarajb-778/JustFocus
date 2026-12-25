@@ -357,13 +357,15 @@ create index if not exists idx_presets_owner
 
 alter table public.presets enable row level security;
 
--- Presets are shareable links: anyone with the link ID can read
+-- Presets are link-only: visitors read them by ID through the Next.js API
+-- (service_role). A public policy would let anyone list every link.
 drop policy if exists "presets_select_public" on public.presets;
-create policy "presets_select_public"
+drop policy if exists "presets_select_owner" on public.presets;
+create policy "presets_select_owner"
   on public.presets
   for select
-  to anon, authenticated
-  using (true);
+  to authenticated
+  using ((select auth.uid()) = owner_id);
 
 -- Authenticated users can manage their own presets; guest creation routes
 -- through server-side Next.js API routes using service_role.
@@ -419,13 +421,15 @@ create index if not exists idx_rooms_host
 
 alter table public.rooms enable row level security;
 
--- Shared rooms are readable by link ID so guests can join for free
+-- Rooms are link-only: guests read them by ID through the Next.js API
+-- (service_role). A public policy would let anyone list every open room.
 drop policy if exists "rooms_select_public" on public.rooms;
-create policy "rooms_select_public"
+drop policy if exists "rooms_select_host" on public.rooms;
+create policy "rooms_select_host"
   on public.rooms
   for select
-  to anon, authenticated
-  using (true);
+  to authenticated
+  using ((select auth.uid()) = host_id);
 
 drop policy if exists "rooms_insert_host" on public.rooms;
 create policy "rooms_insert_host"
@@ -474,7 +478,7 @@ $$;
 -- ============================================================================
 grant usage on schema public to anon, authenticated, service_role;
 
-grant select on public.presets, public.rooms to anon;
+revoke select on public.presets, public.rooms from anon;
 
 grant select, insert, update, delete on
   public.profiles,

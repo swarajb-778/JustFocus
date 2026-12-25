@@ -126,7 +126,8 @@ export function parseMusicEmbedUrl(input: string): ParsedMusicEmbed | null {
 
   let parsedUrl: URL;
   try {
-    parsedUrl = new URL(raw);
+    // Links copied from an address bar often come without the scheme
+    parsedUrl = new URL(/^[a-z][a-z\d+.-]*:/i.test(raw) ? raw : `https://${raw}`);
   } catch {
     return null;
   }

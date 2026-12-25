@@ -34,6 +34,8 @@ export interface SavedShareLinkMeta {
   groups: ShareGroupId[];
   url: string;
   updatedAt: string;
+  /** Proves to the server that this browser created the link. */
+  ownerToken?: string;
 }
 
 export function buildPresetUrl(presetId: string): string {
@@ -61,6 +63,7 @@ export function readLastShareLink(): SavedShareLinkMeta | null {
         typeof parsed.updatedAt === "string"
           ? parsed.updatedAt
           : new Date().toISOString(),
+      ownerToken: parsed.ownerToken,
     };
   } catch {
     return null;

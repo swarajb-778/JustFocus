@@ -3,9 +3,13 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ArrowRight, CheckCircle2, Info, Mail } from "lucide-react";
 import {
-  getSupabaseBrowserClient,
-  isSupabaseConfigured,
-} from "@/lib/supabase/client";
+  MIN_PASSWORD_LENGTH,
+  sendPasswordReset,
+  signInWithEmail,
+  signInWithGoogle,
+  signUpWithEmail,
+} from "@/lib/supabase/auth";
+import { isSupabaseConfigured } from "@/lib/supabase/client";
 import { useAppStore } from "@/store/useAppStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
 
@@ -54,7 +58,6 @@ export function OnboardingModal({
 
   const cloudConfigured = isSupabaseConfigured();
   const authStatus = useAppStore((s) => s.auth.status);
-  const setAuthUser = useAppStore((s) => s.setAuthUser);
   const pushToast = useAppStore((s) => s.pushToast);
   const dashboardName = useSettingsStore((s) => s.settings.extras.dashboardName);
   const setSetting = useSettingsStore((s) => s.setSetting);
@@ -72,7 +75,7 @@ export function OnboardingModal({
   const isOpen = openProp !== undefined ? openProp : internalOpen;
 
   useEffect(() => {
-    if (openProp !== undefined || !autoShow) return;
+    if (openProp !== undefined || !autoShow || authStatus === "loading") return;
     if (authStatus === "authenticated") {
       markOnboardingCompleted();
       setInternalOpen(false);
@@ -137,30 +140,10 @@ export function OnboardingModal({
       return;
     }
 
-    const supabase = getSupabaseBrowserClient();
-    if (!supabase) return;
-
     setSubmitting(true);
-    const { error: oauthError } = await supabase.auth.signInWithOAuth({
-      provider: "google",
-      options: {
-        redirectTo:
-          typeof window !== "undefined"
-            ? `${window.location.origin}/auth/callback`
-            : undefined,
-      },
-    });
+    const result = await signInWithGoogle();
     setSubmitting(false);
-
-    if (oauthError) {
-      if (oauthError.message.toLowerCase().includes("provider is not enabled")) {
-        setError(
-          "Google sign-in is not enabled in Supabase yet. Use Email sign-in or enable Google in Supabase → Authentication → Providers."
-        );
-      } else {
-        setError(oauthError.message);
-      }
-    }
+    setError(result.error ?? null);
   };
 
   const handleEmailSubmit = async (e: FormEvent) => {
@@ -175,90 +158,33 @@ export function OnboardingModal({
       return;
     }
 
-    const supabase = getSupabaseBrowserClient();
-    if (!supabase) return;
-
     const cleanEmail = email.trim();
     if (!cleanEmail) {
       setError("Please enter your email address.");
       return;
     }
+    if (viewMode !== "forgot" && password.length < MIN_PASSWORD_LENGTH) {
+      setError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
+      return;
+    }
 
     setSubmitting(true);
     try {
-      if (viewMode === "forgot") {
-        const { error: resetErr } = await supabase.auth.resetPasswordForEmail(
-          cleanEmail,
-          {
-            redirectTo:
-              typeof window !== "undefined"
-                ? `${window.location.origin}/auth/callback`
-                : undefined,
-          }
-        );
-        if (resetErr) {
-          setError(resetErr.message);
-        } else {
-          setNotice("Password reset link sent! Check your inbox.");
-        }
+      const result =
+        viewMode === "forgot"
+          ? await sendPasswordReset(cleanEmail)
+          : viewMode === "login"
+            ? await signInWithEmail(cleanEmail, password)
+            : await signUpWithEmail(cleanEmail, password, localName.trim());
+      if (result.error || result.notice) {
+        setError(result.error ?? null);
+        setNotice(result.notice ?? null);
         return;
       }
-
-      if (password.length < 6) {
-        setError("Password must be at least 6 characters.");
-        return;
-      }
-
-      if (viewMode === "login") {
-        const { data, error: signInErr } =
-          await supabase.auth.signInWithPassword({
-            email: cleanEmail,
-            password,
-          });
-        if (signInErr) {
-          setError(signInErr.message);
-          return;
-        }
-        if (data.user) {
-          setAuthUser({
-            id: data.user.id,
-            email: data.user.email ?? cleanEmail,
-          });
-        }
-        pushToast("Welcome back to JustFocus!", { tone: "success" });
-        finishAndClose();
-      } else {
-        const { data, error: signUpErr } = await supabase.auth.signUp({
-          email: cleanEmail,
-          password,
-          options: {
-            emailRedirectTo:
-              typeof window !== "undefined"
-                ? `${window.location.origin}/auth/callback`
-                : undefined,
-            data: localName.trim()
-              ? { dashboard_name: localName.trim(), first_name: localName.trim() }
-              : undefined,
-          },
-        });
-        if (signUpErr) {
-          setError(signUpErr.message);
-          return;
-        }
-        if (data.user && data.session) {
-          setAuthUser({
-            id: data.user.id,
-            email: data.user.email ?? cleanEmail,
-            dashboardName: localName.trim() || null,
-          });
-          pushToast("Account created and signed in!", { tone: "success" });
-          finishAndClose();
-        } else {
-          setNotice(
-            "Account created! Check your email inbox and click the confirmation link to sign in."
-          );
-        }
-      }
+      pushToast("Welcome to JustFocus!", { tone: "success" });
+      finishAndClose();
+    } catch {
+      setError("Network error. Check your connection and try again.");
     } finally {
       setSubmitting(false);
     }

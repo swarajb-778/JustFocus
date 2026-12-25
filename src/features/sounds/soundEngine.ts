@@ -221,8 +221,23 @@ export class SoundEngine {
     }
 
     this.masterGain = masterGain;
+    this.keepPlayingOnPhones();
     return ctx;
   }
+
+  /** iOS mutes web audio with the ringer switch and stops it during phone calls. */
+  private keepPlayingOnPhones(): void {
+    if (typeof navigator !== "undefined" && "audioSession" in navigator) {
+      (navigator.audioSession as { type: string }).type = "playback";
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", this.handleVisibility);
+    }
+  }
+
+  private handleVisibility = (): void => {
+    if (document.visibilityState === "visible") this.updateMasterGain();
+  };
 
   private effectiveMasterTarget(): number {
     return this.isPlaying && !this.isMuted && this.voices.size > 0 ? 1 : 0;
@@ -238,7 +253,7 @@ export class SoundEngine {
     const target = this.effectiveMasterTarget();
     const now = this.ctx.currentTime;
 
-    if (target > 0 && this.ctx.state === "suspended") {
+    if (target > 0 && this.ctx.state !== "running" && this.ctx.state !== "closed") {
       void this.ctx.resume().catch(() => {});
     }
 
@@ -1073,6 +1088,9 @@ export class SoundEngine {
    * Tears down all active voices, clears timers, and closes the AudioContext.
    */
   dispose(): void {
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this.handleVisibility);
+    }
     this.disposed = true;
     this.isPlaying = false;
 

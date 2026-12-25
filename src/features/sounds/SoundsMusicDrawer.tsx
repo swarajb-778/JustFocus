@@ -128,7 +128,7 @@ export function SoundsMusicDrawer({
   return (
     <section
       aria-label="Sounds and Music"
-      className={`jf-glass-panel flex w-[min(94vw,860px)] max-h-[min(78vh,600px)] flex-col p-4 text-left sm:p-5 ${className}`}
+      className={`jf-glass-panel flex w-[min(94vw,860px)] max-h-[min(78dvh,600px)] max-sm:max-h-[calc(100dvh-11rem)] flex-col p-4 text-left sm:p-5 ${className}`}
     >
       {/* Top Bar: Sliding Segmented Pill Tabs + Sounds Header Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.07] pb-3.5">

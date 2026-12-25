@@ -145,7 +145,7 @@ export function QuoteDisplay({ placement, className = "" }: QuoteDisplayProps) {
       aria-label={`Motivational quote: ${currentQuote.text}. Click for next quote.`}
       title="Click for next quote"
       onClick={handleCycle}
-      className={`group max-w-[300px] cursor-pointer rounded-xl px-2 py-1 text-right transition-opacity duration-200 hover:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--jf-accent)] sm:max-w-[340px] ${
+      className={`group min-w-0 max-w-[300px] cursor-pointer rounded-xl px-2 py-1 text-right transition-opacity duration-200 hover:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--jf-accent)] sm:max-w-[340px] ${
         isTransitioning ? "opacity-55" : "opacity-92"
       } ${className}`}
       style={{
@@ -154,7 +154,7 @@ export function QuoteDisplay({ placement, className = "" }: QuoteDisplayProps) {
       }}
     >
       <span
-        className={`block text-sm leading-relaxed sm:text-[15px] ${
+        className={`block text-xs leading-relaxed sm:text-[15px] ${
           isSerif ? "font-medium italic" : "font-medium not-italic tracking-tight"
         }`}
         style={{

@@ -34,11 +34,21 @@ function readEffectiveActiveSounds(): ActiveSound[] {
 }
 
 function persistActiveSounds(next: ActiveSound[]): void {
-  useSettingsStore.getState().setSetting(
-    "sounds",
-    "active",
-    next.map((item) => ({ id: item.id, volume: clampVolume(item.volume) }))
-  );
+  const active = next.map((item) => ({
+    id: item.id,
+    volume: clampVolume(item.volume),
+  }));
+  const { presetOverlay, presetMeta, applyPresetOverlay, setSetting } =
+    useSettingsStore.getState();
+  // While visiting a room or shared setup, never overwrite the user's own mix
+  if (presetOverlay?.sounds) {
+    applyPresetOverlay(
+      { ...presetOverlay, sounds: { active } },
+      presetMeta ?? undefined
+    );
+  } else {
+    setSetting("sounds", "active", active);
+  }
 }
 
 function readSavedMixes(): SoundMix[] {

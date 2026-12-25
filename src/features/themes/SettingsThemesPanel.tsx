@@ -102,7 +102,7 @@ function readFileAsDataUrl(file: File): Promise<string> {
 
 function decodeImageInfo(
   dataUrl: string
-): Promise<{ width: number; height: number; thumbDataUrl: string } | null> {
+): Promise<{ width: number; height: number; thumbDataUrl?: string } | null> {
   return new Promise((resolve) => {
     if (typeof Image === "undefined") {
       resolve(null);
@@ -112,7 +112,7 @@ function decodeImageInfo(
     img.onload = () => {
       const width = img.naturalWidth || img.width;
       const height = img.naturalHeight || img.height;
-      let thumbDataUrl = dataUrl;
+      let thumbDataUrl: string | undefined;
       try {
         const maxThumbWidth = 480;
         const scale = Math.min(1, maxThumbWidth / Math.max(width, 1));
@@ -127,7 +127,7 @@ function decodeImageInfo(
           thumbDataUrl = canvas.toDataURL("image/jpeg", 0.78);
         }
       } catch {
-        thumbDataUrl = dataUrl;
+        // No thumbnail: the full image is too big to keep inside the settings
       }
       resolve({ width, height, thumbDataUrl });
     };
@@ -221,7 +221,7 @@ function CatalogThemeCard({
           type="button"
           onClick={() => onApplyAll(theme.id, theme.name)}
           aria-label={`Apply ${theme.name} to all modes`}
-          className="absolute right-2 bottom-2 z-10 rounded-full border border-white/20 bg-black/75 px-2.5 py-1 text-[11px] font-medium text-white opacity-0 backdrop-blur-md transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 hover:border-[var(--jf-accent)] hover:bg-[var(--jf-accent)] focus-visible:opacity-100"
+          className="absolute right-2 bottom-2 z-10 rounded-full border border-white/20 bg-black/75 px-2.5 py-1 text-[11px] font-medium text-white opacity-0 backdrop-blur-md transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 hover:border-[var(--jf-accent)] hover:bg-[var(--jf-accent)] focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
         >
           Apply to all modes
         </button>
@@ -370,16 +370,25 @@ export function SettingsThemesPanel({
 
   const customItemsCount = uploads.length + videos.length;
 
+  // The randomizer overrides saved themes, so an explicit pick turns it off
+  const stopRandomizer = useCallback(() => {
+    if (useSettingsStore.getState().settings.extras.randomTheme !== "disabled") {
+      updateGroup("extras", { randomTheme: "disabled" });
+    }
+  }, [updateGroup]);
+
   const handleSelectTheme = useCallback(
     (themeId: string) => {
+      stopRandomizer();
       setModeTheme(selectedMode, themeId);
       completeChecklistItem("theme");
     },
-    [selectedMode, setModeTheme, completeChecklistItem]
+    [selectedMode, setModeTheme, completeChecklistItem, stopRandomizer]
   );
 
   const handleApplyAllModes = useCallback(
     (themeId: string, label?: string) => {
+      stopRandomizer();
       applyThemeToAllModes(themeId);
       completeChecklistItem("theme");
       setAppliedAllFeedback(true);
@@ -396,7 +405,7 @@ export function SettingsThemesPanel({
         { tone: "success", durationMs: 2600 }
       );
     },
-    [applyThemeToAllModes, completeChecklistItem, pushToast]
+    [applyThemeToAllModes, completeChecklistItem, pushToast, stopRandomizer]
   );
 
   const handleModeTabKeyDown = (
@@ -444,9 +453,11 @@ export function SettingsThemesPanel({
             setUploadError(dimCheck.message);
             return;
           }
-        } else if (!isHeicFile(file)) {
+        } else {
           setUploadError(
-            "Unable to decode this image. Please try another JPG, PNG, or WEBP file."
+            isHeicFile(file)
+              ? "This browser can't show HEIC photos. Please convert it to JPG first."
+              : "Unable to decode this image. Please try another JPG, PNG, or WEBP file."
           );
           return;
         }
@@ -462,8 +473,8 @@ export function SettingsThemesPanel({
           mimeType,
           blob: file,
           dataUrl,
-          width: decoded?.width,
-          height: decoded?.height,
+          width: decoded.width,
+          height: decoded.height,
           sizeBytes: file.size,
           createdAt,
         });
@@ -473,10 +484,10 @@ export function SettingsThemesPanel({
           name: displayName,
           mimeType,
           createdAt,
-          width: decoded?.width,
-          height: decoded?.height,
+          width: decoded.width,
+          height: decoded.height,
           sizeBytes: file.size,
-          thumbDataUrl: decoded?.thumbDataUrl ?? dataUrl,
+          thumbDataUrl: decoded.thumbDataUrl,
         };
 
         const latestUploads =
@@ -520,6 +531,7 @@ export function SettingsThemesPanel({
 
   const handleDeleteUpload = useCallback(
     async (upload: CustomUploadTheme) => {
+      if (!window.confirm(`Delete "${upload.name}" from all your devices?`)) return;
       await justFocusDb.deleteCustomTheme(upload.id);
       const currentSettings = useSettingsStore.getState().settings;
       const remaining = currentSettings.customBackgrounds.uploads.filter(
@@ -727,7 +739,7 @@ export function SettingsThemesPanel({
                     type="button"
                     onClick={() => void handleDeleteUpload(upload)}
                     aria-label={`Delete custom image ${upload.name}`}
-                    className="absolute top-2 right-2 z-10 inline-flex size-6 items-center justify-center rounded-full bg-black/75 text-white/80 opacity-0 backdrop-blur-md transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-red-500 hover:text-white focus-visible:opacity-100"
+                    className="absolute top-2 right-2 z-10 inline-flex size-6 items-center justify-center rounded-full bg-black/75 text-white/80 opacity-0 backdrop-blur-md transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-red-500 hover:text-white focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
                   >
                     <Trash2 className="size-3.5" />
                   </button>
@@ -736,7 +748,7 @@ export function SettingsThemesPanel({
                     type="button"
                     onClick={() => handleApplyAllModes(themeKey, upload.name)}
                     aria-label={`Apply ${upload.name} to all modes`}
-                    className="absolute right-2 bottom-2 z-10 rounded-full border border-white/20 bg-black/75 px-2.5 py-1 text-[11px] font-medium text-white opacity-0 backdrop-blur-md transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 hover:border-[var(--jf-accent)] hover:bg-[var(--jf-accent)] focus-visible:opacity-100"
+                    className="absolute right-2 bottom-2 z-10 rounded-full border border-white/20 bg-black/75 px-2.5 py-1 text-[11px] font-medium text-white opacity-0 backdrop-blur-md transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 hover:border-[var(--jf-accent)] hover:bg-[var(--jf-accent)] focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
                   >
                     Apply to all modes
                   </button>
@@ -802,7 +814,7 @@ export function SettingsThemesPanel({
                   type="button"
                   onClick={() => handleDeleteYouTubeVideo(video)}
                   aria-label={`Delete video ${video.title}`}
-                  className="absolute top-2 right-2 z-10 inline-flex size-6 items-center justify-center rounded-full bg-black/75 text-white/80 opacity-0 backdrop-blur-md transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-red-500 hover:text-white focus-visible:opacity-100"
+                  className="absolute top-2 right-2 z-10 inline-flex size-6 items-center justify-center rounded-full bg-black/75 text-white/80 opacity-0 backdrop-blur-md transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-red-500 hover:text-white focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
                 >
                   <Trash2 className="size-3.5" />
                 </button>
@@ -811,7 +823,7 @@ export function SettingsThemesPanel({
                   type="button"
                   onClick={() => handleApplyAllModes(themeKey, video.title)}
                   aria-label={`Apply ${video.title} to all modes`}
-                  className="absolute right-2 bottom-2 z-10 rounded-full border border-white/20 bg-black/75 px-2.5 py-1 text-[11px] font-medium text-white opacity-0 backdrop-blur-md transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 hover:border-[var(--jf-accent)] hover:bg-[var(--jf-accent)] focus-visible:opacity-100"
+                  className="absolute right-2 bottom-2 z-10 rounded-full border border-white/20 bg-black/75 px-2.5 py-1 text-[11px] font-medium text-white opacity-0 backdrop-blur-md transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100 hover:border-[var(--jf-accent)] hover:bg-[var(--jf-accent)] focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
                 >
                   Apply to all modes
                 </button>
@@ -1254,7 +1266,7 @@ export function SettingsThemesPanel({
                           type="button"
                           onClick={() => handleDeleteYouTubeVideo(video)}
                           aria-label={`Delete YouTube video ${video.title}`}
-                          className="absolute top-1.5 right-1.5 inline-flex size-6 items-center justify-center rounded-full bg-black/75 text-white/85 opacity-0 backdrop-blur-md transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-red-500 hover:text-white focus-visible:opacity-100"
+                          className="absolute top-1.5 right-1.5 inline-flex size-6 items-center justify-center rounded-full bg-black/75 text-white/85 opacity-0 backdrop-blur-md transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-red-500 hover:text-white focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
                         >
                           <Trash2 className="size-3.5" />
                         </button>

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { DashboardMode } from "@/types";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useAppStore } from "@/store/useAppStore";
 import { useEffectiveSettings } from "@/store/useSettingsStore";
 import { justFocusDb } from "@/db/indexedDb";
@@ -34,6 +35,7 @@ export function BackgroundRenderer({
 
   const activeMode = modeOverride ?? storeMode;
   const noAnimatedThemes = effectiveSettings.extras.noAnimatedThemes;
+  const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
 
   const resolved = useMemo(
     () =>
@@ -48,8 +50,13 @@ export function BackgroundRenderer({
   // Resolve binary/dataUrl for custom uploaded themes (`upload|<id>`) from IndexedDB
   const [uploadImageSrc, setUploadImageSrc] = useState<string | null>(null);
 
+  // Plain values, because `resolved` is a new object after every settings change
+  const uploadId = resolved.kind === "upload" ? resolved.uploadId : null;
+  const uploadThumb =
+    resolved.kind === "upload" ? resolved.uploadMeta?.thumbDataUrl : undefined;
+
   useEffect(() => {
-    if (resolved.kind !== "upload") {
+    if (uploadId === null) {
       setUploadImageSrc(null);
       return;
     }
@@ -58,10 +65,10 @@ export function BackgroundRenderer({
     let objectUrl: string | null = null;
 
     // Immediately show thumbnail preview if available while IndexedDB resolves
-    setUploadImageSrc(resolved.uploadMeta?.thumbDataUrl ?? null);
+    setUploadImageSrc(uploadThumb ?? null);
 
     void justFocusDb
-      .getCustomTheme(resolved.uploadId)
+      .getCustomTheme(uploadId)
       .then((record) => {
         if (cancelled || !record) return;
         if (record.blob && typeof URL.createObjectURL === "function") {
@@ -81,7 +88,7 @@ export function BackgroundRenderer({
         URL.revokeObjectURL(objectUrl);
       }
     };
-  }, [resolved]);
+  }, [uploadId, uploadThumb]);
 
   // Synchronize light/dark stage foreground tone onto <html>
   useEffect(() => {
@@ -147,7 +154,8 @@ export function BackgroundRenderer({
     resolved.kind === "catalog" &&
     resolved.theme.type === "animated-scene" &&
     Boolean(resolved.theme.effect);
-  const showYouTube = resolved.kind === "youtube";
+  const showYouTube =
+    resolved.kind === "youtube" && !noAnimatedThemes && !prefersReducedMotion;
 
   // Calibrated contrast scrim: dark veil for dark/photo themes, airy soft veil for bright pastels
   const scrimBackground = useMemo<string | null>(() => {

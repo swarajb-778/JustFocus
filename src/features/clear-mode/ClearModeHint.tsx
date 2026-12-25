@@ -3,8 +3,10 @@
 import { Eye, Sparkles, X } from "lucide-react";
 import {
   CLEAR_MODE_HINT_MESSAGE,
+  CLEAR_MODE_TOUCH_HINT_MESSAGE,
   useClearModeUiStore,
 } from "@/features/clear-mode/useClearMode";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
 
 export interface ClearModeHintProps {
   className?: string;
@@ -27,6 +29,7 @@ export function ClearModeHint({ className = "" }: ClearModeHintProps) {
     (s) => s.dismissFirstTimeHint
   );
   const clearAnnouncement = useClearModeUiStore((s) => s.clearAnnouncement);
+  const isTouch = useMediaQuery("(pointer: coarse)");
 
   if (!firstTimeHintVisible && !announcement) {
     return null;
@@ -48,7 +51,7 @@ export function ClearModeHint({ className = "" }: ClearModeHintProps) {
             <Sparkles className="size-3.5" />
           </span>
           <p className="leading-relaxed text-white/90">
-            {CLEAR_MODE_HINT_MESSAGE}
+            {isTouch ? CLEAR_MODE_TOUCH_HINT_MESSAGE : CLEAR_MODE_HINT_MESSAGE}
           </p>
           <button
             type="button"

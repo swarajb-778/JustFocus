@@ -1,27 +1,24 @@
 import { NextResponse } from "next/server";
 import {
-  getSupabaseServerClient,
-  getSupabaseServiceClient,
-  isSupabaseServerConfigured,
-} from "@/lib/supabase/server";
-import {
   createMemoryPreset,
   generateShortId,
   inferShareGroupsFromOverlay,
   normalizeShareGroups,
   sanitizeSharedOverlay,
 } from "@/app/api/_lib/memoryStore";
+import {
+  databaseUnavailable,
+  getApiDatabase,
+  getSignedInUserId,
+  jsonError,
+  readJsonBody,
+} from "@/app/api/_lib/http";
+import { createOwnerToken } from "@/app/api/_lib/ownerToken";
+import { PRESET_COLUMNS, toPresetResponse } from "@/app/api/_lib/presetRows";
 
 export async function POST(request: Request) {
-  let body: Record<string, unknown>;
-  try {
-    body = (await request.json()) as Record<string, unknown>;
-  } catch {
-    return NextResponse.json(
-      { error: "Invalid JSON payload" },
-      { status: 400 }
-    );
-  }
+  const body = await readJsonBody(request);
+  if (!body) return jsonError("Invalid JSON payload", 400);
 
   const rawName = typeof body.name === "string" ? body.name.trim() : "";
   const name = (rawName || "Shared Setup").slice(0, 64);
@@ -31,72 +28,34 @@ export async function POST(request: Request) {
     explicitGroups.length > 0
       ? explicitGroups
       : inferShareGroupsFromOverlay(options);
-
   if (groups.length === 0 || Object.keys(options).length === 0) {
-    return NextResponse.json(
-      { error: "Select at least one setup group to share." },
-      { status: 400 }
-    );
+    return jsonError("Select at least one setup group to share.", 400);
   }
 
   const id = generateShortId(8);
+  const ownerToken = createOwnerToken("preset", id);
 
-  if (isSupabaseServerConfigured()) {
-    try {
-      const serverClient = await getSupabaseServerClient();
-      const serviceClient = getSupabaseServiceClient();
-      let ownerId: string | null = null;
-
-      if (serverClient) {
-        const {
-          data: { user },
-        } = await serverClient.auth.getUser();
-        ownerId = user?.id ?? null;
-      }
-
-      const db = serviceClient ?? serverClient;
-      if (db) {
-        const { data, error } = await db
-          .from("presets")
-          .insert({
-            id,
-            owner_id: ownerId,
-            name,
-            groups,
-            options,
-          })
-          .select("id, name, groups, options, open_count, created_at, updated_at")
-          .single();
-
-        if (!error && data) {
-          return NextResponse.json(
-            {
-              id: data.id,
-              name: data.name,
-              groups: data.groups ?? groups,
-              options: data.options ?? options,
-              openCount: data.open_count ?? 0,
-              createdAt: data.created_at,
-              updatedAt: data.updated_at,
-              url: `/p/${data.id}`,
-              storage: "supabase",
-            },
-            { status: 201 }
-          );
-        }
-      }
-    } catch {
-      // Gracefully fall back to local memory store when Supabase is unreachable
-    }
+  const database = await getApiDatabase();
+  if (database) {
+    const { data, error } = await database.client
+      .from("presets")
+      .insert({
+        id,
+        owner_id: await getSignedInUserId(),
+        name,
+        groups,
+        options,
+      })
+      .select(PRESET_COLUMNS)
+      .single();
+    if (error) return databaseUnavailable(error);
+    return NextResponse.json(
+      { ...toPresetResponse(data), ownerToken },
+      { status: 201 }
+    );
   }
 
-  const created = createMemoryPreset({
-    id,
-    name,
-    groups,
-    options,
-  });
-
+  const created = createMemoryPreset({ id, name, groups, options });
   return NextResponse.json(
     {
       id: created.id,
@@ -108,6 +67,7 @@ export async function POST(request: Request) {
       updatedAt: created.updatedAt,
       url: `/p/${created.id}`,
       storage: "memory",
+      ownerToken,
     },
     { status: 201 }
   );

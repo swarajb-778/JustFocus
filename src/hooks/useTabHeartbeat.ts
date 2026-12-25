@@ -5,58 +5,32 @@ import { useEffect, useState } from "react";
 export const HEARTBEAT_LOCK_NAME = "justfocus-heartbeat-claim";
 export const TIMER_LOCK_PREFIX = "justfocus-timer-";
 export const HEARTBEAT_INTERVAL_MS = 30_000;
-export const STALE_TIMER_THRESHOLD_MS = 75_000;
-
-export interface ActiveTimerHeartbeatRecord {
-  timerId: string;
-  updatedAt: number;
-}
+/** How long a reloading page gets to let go of its timer before giving up. */
+const CLAIM_TIMEOUT_MS = 2_000;
 
 /**
- * Inspects held Web Locks to determine which persisted running timer records
- * belong to crashed/closed tabs (for partial timer credit recovery).
- * Mirrors Flocus v2.6's `flocus-heartbeat-claim` recovery algorithm.
+ * Takes over the timer of a tab that was closed, reloaded or discarded. Resolves to
+ * a release callback, or to `null` while another open tab still owns the timer.
  */
-export async function findOrphanedTimerRecords<
-  T extends ActiveTimerHeartbeatRecord,
->(
-  records: readonly T[],
-  options?: { now?: number; locks?: LockManager | undefined }
-): Promise<T[]> {
-  if (records.length === 0) return [];
-  const now = options?.now ?? Date.now();
-  const locks =
-    options && "locks" in options
-      ? options.locks
-      : typeof navigator !== "undefined"
-        ? navigator.locks
-        : undefined;
-
+export function claimTimerLock(timerId: string): Promise<(() => void) | null> {
+  const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
   if (!locks || typeof locks.request !== "function") {
-    return records.filter(
-      (record) =>
-        !(
-          Number.isFinite(record.updatedAt) &&
-          now - record.updatedAt < STALE_TIMER_THRESHOLD_MS
-        )
-    );
+    return Promise.resolve(() => {});
   }
-
-  try {
-    return await locks.request(HEARTBEAT_LOCK_NAME, async () => {
-      const snapshot = await locks.query();
-      const heldNames = new Set(
-        (snapshot.held ?? [])
-          .map((lock) => lock.name)
-          .filter((name): name is string => Boolean(name))
-      );
-      return records.filter(
-        (record) => !heldNames.has(`${TIMER_LOCK_PREFIX}${record.timerId}`)
-      );
-    });
-  } catch {
-    return [];
-  }
+  return new Promise((resolve) => {
+    const abort = new AbortController();
+    const timeout = setTimeout(() => abort.abort(), CLAIM_TIMEOUT_MS);
+    locks
+      .request(
+        `${TIMER_LOCK_PREFIX}${timerId}`,
+        { signal: abort.signal },
+        () => {
+          clearTimeout(timeout);
+          return new Promise<void>((release) => resolve(release));
+        }
+      )
+      .catch(() => resolve(null));
+  });
 }
 
 /**

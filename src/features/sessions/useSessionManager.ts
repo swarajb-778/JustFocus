@@ -147,6 +147,9 @@ function readPersistedSession(): ActiveSessionState | null {
   return null;
 }
 
+/** False while web storage is blocked or full; then only memory can be trusted. */
+let isSessionStored = true;
+
 function writePersistedSession(session: ActiveSessionState | null): void {
   if (typeof window === "undefined") return;
   try {
@@ -158,9 +161,28 @@ function writePersistedSession(session: ActiveSessionState | null): void {
         JSON.stringify(session)
       );
     }
+    isSessionStored = true;
   } catch {
-    // Ignore storage write errors
+    isSessionStored = false;
   }
+}
+
+/**
+ * All tabs share one session through storage, so this tab's copy may be outdated:
+ * another tab can have added to it, ended it, or already started the next one.
+ */
+function refreshSession(): ActiveSessionState | null {
+  const memory = useSessionStore.getState().activeSession;
+  if (!isSessionStored) return memory;
+  const stored = readPersistedSession();
+  if (
+    stored?.id !== memory?.id ||
+    stored?.lastActivityAt !== memory?.lastActivityAt
+  ) {
+    useSessionStore.setState({ activeSession: stored });
+    useAppStore.getState().setActiveSessionId(stored?.id ?? null);
+  }
+  return stored;
 }
 
 export interface SessionStoreState {
@@ -206,15 +228,11 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
   setDbAdapter: (db) => set({ db }),
 
   hydrateSession: () => {
-    const restored = readPersistedSession();
-    if (restored) {
-      set({ activeSession: restored });
-      useAppStore.getState().setActiveSessionId(restored.id);
-    }
+    refreshSession();
   },
 
   ensureSession: (now = Date.now()) => {
-    const existing = get().activeSession;
+    const existing = refreshSession();
     if (existing) {
       return existing;
     }
@@ -274,7 +292,7 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
   },
 
   recordTaskCompleted: (now = Date.now()) => {
-    const current = get().activeSession;
+    const current = refreshSession();
     if (!current) return;
     const updated: ActiveSessionState = {
       ...current,
@@ -286,7 +304,7 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
   },
 
   touchActivity: (now = Date.now()) => {
-    const current = get().activeSession;
+    const current = refreshSession();
     if (!current) return;
     const updated: ActiveSessionState = {
       ...current,
@@ -297,10 +315,14 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
   },
 
   endSession: async (reason = "manual", options) => {
-    const current = get().activeSession;
+    const current = refreshSession();
     if (!current) return null;
 
-    const now = options?.now ?? Date.now();
+    // An abandoned session ended at its last activity, not when it was noticed
+    const now =
+      reason === "idle"
+        ? current.lastActivityAt
+        : (options?.now ?? Date.now());
     const targetDb = options?.db ?? get().db;
     const showReview = options?.showReview ?? true;
 
@@ -383,7 +405,7 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
   },
 
   checkIdleTimeout: async (options) => {
-    const current = get().activeSession;
+    const current = refreshSession();
     if (!current) return null;
 
     const isTimerRunning =
@@ -411,8 +433,7 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
 }));
 
 /**
- * React hook managing automatic 20-minute idle session auto-end and task completion
- * integration for active focus sessions.
+ * React hook managing the automatic 20-minute idle end of focus sessions.
  */
 export function useSessionManager(): {
   activeSession: ActiveSessionState | null;
@@ -426,29 +447,24 @@ export function useSessionManager(): {
   const rateSession = useSessionStore((s) => s.rateSession);
   const checkIdleTimeout = useSessionStore((s) => s.checkIdleTimeout);
   const hydrateSession = useSessionStore((s) => s.hydrateSession);
-  const recordTaskCompleted = useSessionStore((s) => s.recordTaskCompleted);
 
   useEffect(() => {
     hydrateSession();
-    void checkIdleTimeout();
-
-    const handleTaskCompleted = () => {
-      recordTaskCompleted(Date.now());
-    };
 
     const interval = window.setInterval(() => {
       void checkIdleTimeout();
     }, SESSION_IDLE_CHECK_INTERVAL_MS);
 
-    window.addEventListener("justfocus:task-completed", handleTaskCompleted);
-    window.addEventListener("FlocusTaskCompleted", handleTaskCompleted);
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === ACTIVE_SESSION_STORAGE_KEY) hydrateSession();
+    };
+    window.addEventListener("storage", handleStorage);
 
     return () => {
       window.clearInterval(interval);
-      window.removeEventListener("justfocus:task-completed", handleTaskCompleted);
-      window.removeEventListener("FlocusTaskCompleted", handleTaskCompleted);
+      window.removeEventListener("storage", handleStorage);
     };
-  }, [hydrateSession, checkIdleTimeout, recordTaskCompleted]);
+  }, [hydrateSession, checkIdleTimeout]);
 
   return {
     activeSession,
