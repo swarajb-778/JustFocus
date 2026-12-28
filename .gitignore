@@ -17,15 +17,8 @@ out/
 *.swp
 *.swo
 
-# Large REA raw captures/exports (keep structured reports & summaries tracked)
-rea/captures/*.json
-rea/scripts/
-rea/evidence/*.json
-!rea/reports/**
-rea/reports/bundle-deep-extract.json
-rea/reports/bundle-subsystems.txt
-rea/reports/dom-settings-extracted.txt
-rea/captures/screens/
-rea/captures/*/
-rea/captures/*.png
-rea/captures/*.html
+# Local tooling & workspace files
+rea/
+.agents/skills/reverse-engineer-anything/
+AGENTS.md
+.mcp.json
