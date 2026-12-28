@@ -59,6 +59,19 @@ describe("Shared Timer Rooms feature", () => {
     useRoomManagerStore.getState().resetRoomManagerForTest();
   });
 
+  it.each([
+    ["somebody else", "their-id", true],
+    ["the same person on another device", "my-id", false],
+  ])("hosted by %s: joining replaces the own timer = %s", async (_who, hostId, isReplaced) => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}", { status: 500 }));
+    useAppStore.getState().setAuthUser({ id: "my-id", email: "me@example.com" });
+    const { changedAt } = useTimerStore.getState();
+    await useRoomManagerStore.getState().joinRoom({ ...SAMPLE_ROOM, hostId });
+    expect(useTimerStore.getState().roomControlled).toBe(true);
+    expect(useTimerStore.getState().changedAt > changedAt).toBe(isReplaced);
+    useAppStore.getState().setAuthUser(null, "anonymous");
+  });
+
   it("joins a room non-destructively, syncs remote timer state, and restores setup on leave", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(

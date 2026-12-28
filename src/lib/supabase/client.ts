@@ -1,5 +1,6 @@
 import { createBrowserClient } from "@supabase/ssr";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { noteServerTime } from "@/lib/serverClock";
 
 let browserClient: SupabaseClient | null | undefined;
 
@@ -12,6 +13,12 @@ export function isSupabaseConfigured(): boolean {
       process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
   );
 }
+
+const fetchAndNoteTime: typeof fetch = async (input, init) => {
+  const response = await fetch(input, init);
+  noteServerTime(response.headers.get("date"));
+  return response;
+};
 
 /**
  * Creates (or reuses) a browser Supabase client.
@@ -35,6 +42,8 @@ export function getSupabaseBrowserClient(): SupabaseClient | null {
     return null;
   }
 
-  browserClient = createBrowserClient(url, anonKey);
+  browserClient = createBrowserClient(url, anonKey, {
+    global: { fetch: fetchAndNoteTime },
+  });
   return browserClient;
 }

@@ -8,7 +8,7 @@
 --   - (select auth.uid()) initPlan caching on all policies
 --   - Immutable search_path = '' on all trigger functions
 --   - Storage bucket `custom-themes` with SELECT + INSERT + UPDATE + DELETE RLS
---   - Realtime publication enabled for `public.rooms`
+--   - Realtime publication enabled for `public.rooms` and `public.active_timers`
 -- ============================================================================
 
 -- Extensions
@@ -338,7 +338,65 @@ create trigger trg_streaks_updated_at
   for each row execute function public.set_updated_at();
 
 -- ============================================================================
--- 7. PRESETS (/p/:id — Share Your Setup snapshots)
+-- 7. ACTIVE TIMERS (The one timer an account's devices show together)
+-- ============================================================================
+create table if not exists public.active_timers (
+  user_id uuid primary key references auth.users (id) on delete cascade,
+  timer jsonb not null check (octet_length(timer::text) <= 262144),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.active_timers enable row level security;
+
+-- Granted here instead of below, so that existing projects can run this section alone
+revoke all on public.active_timers from anon, authenticated;
+grant select, insert, update on public.active_timers to authenticated;
+grant all on public.active_timers to service_role;
+
+drop policy if exists "active_timers_select_own" on public.active_timers;
+create policy "active_timers_select_own"
+  on public.active_timers
+  for select
+  to authenticated
+  using ((select auth.uid()) = user_id);
+
+drop policy if exists "active_timers_insert_own" on public.active_timers;
+create policy "active_timers_insert_own"
+  on public.active_timers
+  for insert
+  to authenticated
+  with check ((select auth.uid()) = user_id);
+
+drop policy if exists "active_timers_update_own" on public.active_timers;
+create policy "active_timers_update_own"
+  on public.active_timers
+  for update
+  to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
+
+drop trigger if exists trg_active_timers_updated_at on public.active_timers;
+create trigger trg_active_timers_updated_at
+  before update on public.active_timers
+  for each row execute function public.set_updated_at();
+
+-- Tells the other devices right away; row level security applies here as well
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_publication_tables
+    where pubname = 'supabase_realtime'
+      and schemaname = 'public'
+      and tablename = 'active_timers'
+  ) then
+    alter publication supabase_realtime add table public.active_timers;
+  end if;
+end;
+$$;
+
+-- ============================================================================
+-- 8. PRESETS (/p/:id — Share Your Setup snapshots)
 -- ============================================================================
 create table if not exists public.presets (
   id text primary key,
@@ -397,7 +455,7 @@ create trigger trg_presets_updated_at
   for each row execute function public.set_updated_at();
 
 -- ============================================================================
--- 8. ROOMS (/r/:id — Shared Timer Rooms "Focus together")
+-- 9. ROOMS (/r/:id — Shared Timer Rooms "Focus together")
 -- ============================================================================
 create table if not exists public.rooms (
   id text primary key,
@@ -474,7 +532,7 @@ end;
 $$;
 
 -- ============================================================================
--- 9. EXPLICIT DATA API GRANTS
+-- 10. EXPLICIT DATA API GRANTS
 -- ============================================================================
 grant usage on schema public to anon, authenticated, service_role;
 
@@ -503,7 +561,7 @@ grant all on
 to service_role;
 
 -- ============================================================================
--- 10. STORAGE BUCKET: custom-themes (Cloud Wallpaper Uploads, 5 MB max)
+-- 11. STORAGE BUCKET: custom-themes (Cloud Wallpaper Uploads, 5 MB max)
 -- ============================================================================
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values (

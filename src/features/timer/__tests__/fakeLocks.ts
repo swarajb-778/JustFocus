@@ -25,21 +25,22 @@ export class FakeLocks {
 
   request(
     name: string,
-    optionsOrCallback: { signal?: AbortSignal } | (() => unknown),
-    maybeCallback?: () => unknown
+    optionsOrCallback:
+      | { signal?: AbortSignal; ifAvailable?: boolean }
+      | ((lock: unknown) => unknown),
+    maybeCallback?: (lock: unknown) => unknown
   ): Promise<unknown> {
-    const callback = (maybeCallback ?? optionsOrCallback) as () => unknown;
-    const signal =
-      typeof optionsOrCallback === "function"
-        ? undefined
-        : optionsOrCallback.signal;
+    const callback = (maybeCallback ?? optionsOrCallback) as (lock: unknown) => unknown;
+    const { signal, ifAvailable } =
+      typeof optionsOrCallback === "function" ? {} : optionsOrCallback;
+    if (ifAvailable && this.held.has(name)) return Promise.resolve(callback(null));
 
     return new Promise((resolve, reject) => {
       signal?.addEventListener("abort", () => reject(signal.reason));
       const start = () => {
         this.held.add(name);
         void Promise.resolve()
-          .then(callback)
+          .then(() => callback({ name }))
           .then(resolve, reject)
           .finally(() => this.release(name));
       };

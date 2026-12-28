@@ -1,3 +1,5 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
+
 /** Supabase caps every response at 1000 rows, so larger tables must be paged. */
 export const PAGE_SIZE = 1000;
 
@@ -30,4 +32,36 @@ export function getErrorMessage(error: unknown, fallback: string): string {
     return String(error.message) || fallback;
   }
   return fallback;
+}
+
+/**
+ * Writes the user's only row in `table`, unless another device did since `seenUpdatedAt`.
+ * Resolves to the new `updated_at`, or to `null` if the caller has to read it again.
+ */
+export async function writeOwnRow(
+  supabase: SupabaseClient,
+  table: string,
+  userId: string,
+  values: Record<string, unknown>,
+  seenUpdatedAt: string | null
+): Promise<string | null> {
+  if (seenUpdatedAt === null) {
+    const { data, error } = await supabase
+      .from(table)
+      .upsert(
+        { user_id: userId, ...values },
+        { onConflict: "user_id", ignoreDuplicates: true }
+      )
+      .select("updated_at");
+    if (error) throw error;
+    return data?.[0]?.updated_at ?? null;
+  }
+  const { data, error } = await supabase
+    .from(table)
+    .update(values)
+    .eq("user_id", userId)
+    .eq("updated_at", seenUpdatedAt)
+    .select("updated_at");
+  if (error) throw error;
+  return data?.[0]?.updated_at ?? null;
 }

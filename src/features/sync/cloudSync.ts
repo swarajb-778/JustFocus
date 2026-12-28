@@ -3,11 +3,7 @@
 import { useEffect } from "react";
 import { create } from "zustand";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type {
-  AllSettings,
-  PartialSettingsOverlay,
-  UserProfile,
-} from "@/types";
+import type { PartialSettingsOverlay, UserProfile } from "@/types";
 import {
   NOTEPAD_CHANGED_EVENT,
   NOTEPAD_REPLACED_EVENT,
@@ -25,7 +21,7 @@ import {
 } from "@/features/tasks/useTasksStore";
 import { useTimerStore } from "@/features/timer/useTimerStore";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
-import { getErrorMessage } from "@/lib/supabase/rows";
+import { getErrorMessage, writeOwnRow } from "@/lib/supabase/rows";
 import { readJson, SYNC_META_KEY } from "@/lib/storage";
 import { useAppStore } from "@/store/useAppStore";
 import {
@@ -40,6 +36,7 @@ import {
   readSyncMeta,
   writeSyncMeta,
 } from "./localWorkspace";
+import { startLiveTimer, syncTimer } from "./liveTimer";
 import { isSame, mergeNote, mergeSettings } from "./merge";
 import { syncSessions, syncStats } from "./records";
 import { syncWallpapers } from "./wallpapers";
@@ -113,35 +110,6 @@ function refreshFromStorage(): void {
   if (!isCurrent) void useTasksStore.persist.rehydrate();
 }
 
-/** Returns false when another device wrote first, in which case the caller re-reads. */
-async function writeDocument(
-  supabase: SupabaseClient,
-  userId: string,
-  document: AllSettings & { notepad: string },
-  seenUpdatedAt: string | null
-): Promise<boolean> {
-  const values = { settings: document, app_version: APP_VERSION };
-  if (seenUpdatedAt === null) {
-    const { data, error } = await supabase
-      .from("user_settings")
-      .upsert(
-        { user_id: userId, ...values },
-        { onConflict: "user_id", ignoreDuplicates: true }
-      )
-      .select("user_id");
-    if (error) throw error;
-    return (data?.length ?? 0) > 0;
-  }
-  const { data, error } = await supabase
-    .from("user_settings")
-    .update(values)
-    .eq("user_id", userId)
-    .eq("updated_at", seenUpdatedAt)
-    .select("user_id");
-  if (error) throw error;
-  return (data?.length ?? 0) > 0;
-}
-
 async function syncSettingsOnce(
   supabase: SupabaseClient,
   userId: string
@@ -173,10 +141,11 @@ async function syncSettingsOnce(
     !cloud || !isSame(settings, cloudSettings) || notepad !== cloudNote;
   if (
     needsPush &&
-    !(await writeDocument(
+    !(await writeOwnRow(
       supabase,
+      "user_settings",
       userId,
-      { ...settings, notepad },
+      { settings: { ...settings, notepad }, app_version: APP_VERSION },
       data?.updated_at ?? null
     ))
   ) {
@@ -240,13 +209,17 @@ async function runSync(
     applyRemote(refreshFromStorage);
     await claimWorkspace(user);
     loadedOwnerId = userId;
-    // One failing part must not hold back the others.
-    const results = await Promise.allSettled([
-      syncTasks(userId),
-      syncStats(supabase, userId),
-      syncSessions(supabase, userId),
-      syncSettings(supabase, userId),
-    ]);
+    // One failing part must not hold back the others. The timer comes first, because
+    // another device may have stopped a block that went on counting here.
+    const results = [
+      ...(await Promise.allSettled([syncTimer(supabase, userId)])),
+      ...(await Promise.allSettled([
+        syncTasks(userId),
+        syncStats(supabase, userId),
+        syncSessions(supabase, userId),
+        syncSettings(supabase, userId),
+      ])),
+    ];
     const failure = results.find((result) => result.status === "rejected");
     if (failure) throw failure.reason;
     useCloudSyncStore.setState({ status: "ok", lastSyncedAt: Date.now() });
@@ -337,7 +310,12 @@ export function useCloudSync(): void {
       if (document.visibilityState === "visible" || pending !== null) flush();
     };
 
-    void syncNow({ hasNewChanges: true });
+    const supabase = getSupabaseBrowserClient();
+    const stopLiveTimer = supabase ? startLiveTimer(supabase, userId) : () => {};
+    void syncNow({ hasNewChanges: true }).then(() =>
+      // Not earlier: the session may have gone on, or ended, on another device
+      useSessionStore.getState().checkIdleTimeout()
+    );
     const unsubscribeSettings = useSettingsStore.subscribe((state, previous) => {
       if (state.settings !== previous.settings) schedule();
     });
@@ -361,6 +339,7 @@ export function useCloudSync(): void {
     return () => {
       if (pending !== null) window.clearTimeout(pending);
       window.clearInterval(poll);
+      stopLiveTimer();
       unsubscribeSettings();
       unsubscribeTasks();
       unsubscribeSessions();

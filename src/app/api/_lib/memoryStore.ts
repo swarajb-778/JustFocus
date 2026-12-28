@@ -9,6 +9,10 @@ import type {
   TimerMode,
   TimerPhase,
 } from "@/types";
+import {
+  VALID_TIMER_MODES,
+  VALID_TIMER_PHASES,
+} from "@/features/timer/timerUtils";
 
 export const PRESENCE_TTL_MS = 60_000;
 /** How stale a participant's heartbeat may get before it is written again. */
@@ -30,24 +34,6 @@ export const VALID_SHARE_GROUPS: ReadonlySet<ShareGroupId> = new Set([
   "sounds",
   "music",
   "quotes",
-]);
-
-export const VALID_TIMER_MODES: ReadonlySet<TimerMode> = new Set([
-  "pomodoro",
-  "countdown",
-  "stopwatch",
-  "animedoro",
-  "fiftytwo",
-  "task",
-]);
-
-const VALID_TIMER_PHASES: ReadonlySet<TimerPhase> = new Set([
-  "pomodoro",
-  "shortBreak",
-  "longBreak",
-  "countdown",
-  "stopwatch",
-  "task",
 ]);
 
 export const VALID_ROOM_ACTIONS: ReadonlySet<RoomTimerAction> = new Set([
