@@ -114,7 +114,7 @@ function trackServerClock(serverNow: number | undefined): void {
 }
 
 /** Applies a server state after translating its timestamps to the local clock. */
-function followHost(state: RoomState): void {
+function followHost(state: RoomState, isOwnRoom = false): void {
   lastAppliedUpdatedAt = state.updatedAt;
   useTimerStore.getState().applyRemoteRoomState(
     {
@@ -123,7 +123,7 @@ function followHost(state: RoomState): void {
       startedAt:
         state.startedAt === null ? null : state.startedAt + clockOffsetMs,
     },
-    { isHost: false }
+    { isHost: false, isOwnRoom }
   );
 }
 
@@ -508,7 +508,8 @@ export const useRoomManagerStore = create<RoomManagerStoreState>()(
       });
 
       // Sync timer store to host's authoritative room state
-      followHost(room.state);
+      const myId = useAppStore.getState().auth.user?.id;
+      followHost(room.state, myId !== undefined && room.hostId === myId);
 
       // Start shared ambient sounds (if included & not muted)
       const sharedSounds = room.options.sounds?.active ?? [];

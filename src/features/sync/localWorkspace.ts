@@ -145,6 +145,11 @@ export async function claimWorkspace({
     return;
   }
   if (meta.ownerId === null) {
+    await restoreTimer();
+    if (!useTimerStore.getState().hasStartedSegment) {
+      // A button pressed before signing in must not stop the timer on another device
+      useTimerStore.setState({ changedAt: 0 });
+    }
     writeSyncMeta({ ...meta, ownerId: id, ownerEmail });
     return;
   }

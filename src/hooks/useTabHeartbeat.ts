@@ -61,6 +61,34 @@ export function holdTimerLock(timerId: string): () => void {
   };
 }
 
+/** Long enough for all tabs to notice that a block is over. */
+const SOUND_CLAIM_MS = 5_000;
+const UNUSED_TAB_DELAY_MS = 300;
+
+/** All open tabs finish the same block. Resolves to `true` in the one that may ring. */
+export async function claimSound(timerId: string): Promise<boolean> {
+  const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
+  if (!locks || typeof locks.request !== "function") return true;
+  if (navigator.userActivation?.hasBeenActive === false) {
+    // The browser may keep a tab silent that nobody has clicked yet
+    await new Promise((resolve) => setTimeout(resolve, UNUSED_TAB_DELAY_MS));
+  }
+  return new Promise((resolve) => {
+    locks
+      .request(
+        `justfocus-sound-${timerId}`,
+        { ifAvailable: true },
+        (lock): Promise<void> | void => {
+          resolve(lock !== null);
+          if (lock) {
+            return new Promise((release) => setTimeout(release, SOUND_CLAIM_MS));
+          }
+        }
+      )
+      .catch(() => resolve(true));
+  });
+}
+
 /**
  * Multi-tab Web Locks leader election & periodic heartbeat hook.
  * One tab acquires `justfocus-heartbeat-claim` as leader and dispatches a

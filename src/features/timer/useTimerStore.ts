@@ -19,12 +19,15 @@ import {
 } from "@/store/useSettingsStore";
 import { useAppStore } from "@/store/useAppStore";
 import { justFocusDb, type JustFocusDb } from "@/db/indexedDb";
-import { holdTimerLock } from "@/hooks/useTabHeartbeat";
+import { claimSound, holdTimerLock } from "@/hooks/useTabHeartbeat";
+import { askOtherDevices } from "@/lib/otherDevices";
+import { toServerTime } from "@/lib/serverClock";
 import {
   createResilientWorkerController,
   createTimerEngineCore,
   type TimerClockController,
   type TimerEngineMode,
+  type TimerWorkerCommand,
   type TimerWorkerEvent,
 } from "@/workers/time-worker";
 import {
@@ -33,6 +36,7 @@ import {
   formatBrowserTabTitle,
   formatDurationSummary,
   formatLocalDate,
+  getFollowingBlockId,
   getInitialPhaseForMode,
   getNextSegmentTransition,
   getPhaseDisplayLabel,
@@ -46,6 +50,7 @@ import {
 import {
   playAlertSound,
   primeAlertAudio,
+  primeAlertAudioOnNextTap,
   sendTimerNotification,
 } from "@/features/timer/alertPlayer";
 import { notifyStatsUpdated } from "@/features/stats/useStatsStore";
@@ -100,12 +105,26 @@ export interface TimerStoreState {
   /** Mode chosen on another device or tab, waiting for the current segment to end. */
   heldMode: TimerMode | null;
 
+  /** When somebody last pressed a button of this timer, on any device (server time). */
+  changedAt: number;
+  /**
+   * A block that ran on while this device slept or was closed: the second it was at before
+   * that, and the focus time until then. Another device may have stopped it meanwhile.
+   */
+  unconfirmed: { statId: string; atSec: number; sec: number } | null;
+
   // Injectable persistence backend for tests
   db: JustFocusDb;
 
   // Actions
   setDbAdapter: (db: JustFocusDb) => void;
-  start: (options?: { now?: number }) => void;
+  start: (options?: {
+    now?: number;
+    /** Not started by a person, so what happened on another device takes precedence. */
+    isAutomatic?: boolean;
+    /** ID for a block that has none yet. */
+    blockId?: string;
+  }) => void;
   pause: (options?: { now?: number }) => void;
   toggle: () => void;
   resetSegment: (options?: { now?: number }) => void;
@@ -139,7 +158,12 @@ export interface TimerStoreState {
   getRoomSegmentPayload: (action?: RoomTimerAction, now?: number) => RoomState;
   applyRemoteRoomState: (
     remote: RoomState,
-    options?: { isHost?: boolean; now?: number }
+    options?: {
+      isHost?: boolean;
+      /** The host is the same person on another device, so this is their own timer. */
+      isOwnRoom?: boolean;
+      now?: number;
+    }
   ) => void;
   clearRoomControl: () => void;
 
@@ -157,16 +181,27 @@ const FRESH_CREDIT = {
   lastCheckpointAt: null,
 } as const;
 
-/** Host and guest finish a block at slightly different moments. */
-const ROOM_FINISH_TOLERANCE_SEC = 2;
+/** Several devices finish the same block at slightly different moments. */
+export const FINISH_TOLERANCE_SEC = 2;
+/** Without a tick for this long, the device was asleep rather than busy. */
+const ASLEEP_MS = 10_000;
 
 let activeClockController: TimerClockController | null = null;
 /** Tells other tabs that the current segment, running or paused, lives here. */
 let ownedTimer: { statId: string; release: () => void } | null = null;
 let completing: Promise<void> | null = null;
+/** The state only has whole seconds, which is not enough to keep devices in step. */
+let lastReading = { elapsedMs: 0, at: 0 };
+/** Set while the other devices are asked what happened during a sleep. */
+let asking: Promise<unknown> | null = null;
+
+/** Resolves when a block that is just being completed has been recorded. */
+export function whenCompleted(): Promise<void> {
+  return completing ?? Promise.resolve();
+}
 
 /** Call after updating the state: the next owner reads what was saved by then. */
-function releaseTimerLockSafely(): void {
+export function releaseTimerLockSafely(): void {
   ownedTimer?.release();
   ownedTimer = null;
 }
@@ -219,6 +254,24 @@ function getOrCreateController(): TimerClockController {
   return activeClockController;
 }
 
+/** Shows a timer that is taken over instead of being started here. */
+export function replaceClock(
+  command: Extract<TimerWorkerCommand, { type: "sync" }>
+): void {
+  // A tick of the old one could be on its way, and would count for the new timer
+  disposeController();
+  lastReading = { elapsedMs: command.elapsedMs, at: Date.now() };
+  getOrCreateController().send(command);
+}
+
+/** Elapsed seconds of the current block, with fractions while it is running. */
+export function getElapsedSec(now: number): number {
+  const { elapsedSec, isRunning } = useTimerStore.getState();
+  const isUpToDate = Math.floor(lastReading.elapsedMs / 1000) === elapsedSec;
+  if (!isRunning || !isUpToDate) return elapsedSec;
+  return (lastReading.elapsedMs + now - lastReading.at) / 1000;
+}
+
 function disposeController(): void {
   if (activeClockController) {
     activeClockController.dispose();
@@ -233,6 +286,36 @@ export function announceAbandonedStopwatch(elapsedSec: number): void {
       `Stopwatch paused at ${formatDurationSummary(elapsedSec)}, because this device was away for hours.`,
       { durationMs: 10_000 }
     );
+}
+
+/** What is certain about a block, before counting time that nobody watched here. */
+export function getCertainTime({
+  activeStatId,
+  creditedSecInSegment,
+  creditOffsetSec,
+}: Pick<
+  TimerStoreState,
+  "activeStatId" | "creditedSecInSegment" | "creditOffsetSec"
+>): TimerStoreState["unconfirmed"] {
+  if (!activeStatId) return null;
+  return {
+    statId: activeStatId,
+    atSec: creditedSecInSegment,
+    sec: creditedSecInSegment - creditOffsetSec,
+  };
+}
+
+/** Later than every button known so far, even if this device's clock is a bit slow. */
+function getPressTime({ changedAt }: TimerStoreState, now: number): number {
+  return Math.max(toServerTime(now), changedAt + 1);
+}
+
+function isSameMoment(now: TimerStoreState, before: TimerStoreState): boolean {
+  return (
+    now.isRunning &&
+    now.activeStatId === before.activeStatId &&
+    now.elapsedSec === before.elapsedSec
+  );
 }
 
 function triggerCelebrationConfetti(): void {
@@ -289,6 +372,8 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
   roomControlled: false,
   lastRoomAction: "idle",
   heldMode: null,
+  changedAt: 0,
+  unconfirmed: null,
   db: justFocusDb,
 
   setDbAdapter: (db) => set({ db }),
@@ -320,7 +405,9 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
       formatLocalDate(new Date(state.segmentStartedAt)) !==
         formatLocalDate(new Date(now));
     const isFreshCredit = isFromEarlierDay || state.activeStatId === null;
-    const statId = isFreshCredit ? ulid() : state.activeStatId!;
+    const statId = isFreshCredit
+      ? (options?.blockId ?? ulid())
+      : state.activeStatId!;
     const segmentStartedAt = isFromEarlierDay
       ? now
       : (state.segmentStartedAt ?? now);
@@ -349,12 +436,15 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
           }
         : {}),
       lastRoomAction: state.hasStartedSegment ? "resume" : "start",
+      ...(options?.isAutomatic ? {} : { changedAt: getPressTime(state, now) }),
     });
 
     useAppStore.getState().setTimerRunning(true);
     useAppStore.getState().completeChecklistItem("timer");
-    primeAlertAudio();
+    if (options?.isAutomatic) primeAlertAudioOnNextTap();
+    else primeAlertAudio();
 
+    lastReading = { elapsedMs, at: now };
     const controller = getOrCreateController();
     controller.send({
       type: "start",
@@ -377,6 +467,7 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
     set({
       isRunning: false,
       lastRoomAction: "pause",
+      changedAt: getPressTime(state, now),
     });
     useAppStore.getState().setTimerRunning(false);
     useSessionStore.getState().touchActivity(now);
@@ -422,6 +513,7 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
       ...FRESH_CREDIT,
       laps: state.mode === "stopwatch" ? [] : state.laps,
       lastRoomAction: "reset",
+      changedAt: getPressTime(state, now),
     });
 
     releaseTimerLockSafely();
@@ -477,6 +569,7 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
       isRunning: false,
       hasStartedSegment: false,
       ...FRESH_CREDIT,
+      changedAt: getPressTime(state, Date.now()),
     });
     releaseTimerLockSafely();
     useAppStore.getState().setTimerRunning(false);
@@ -517,6 +610,7 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
       hasStartedSegment: false,
       ...FRESH_CREDIT,
       lastRoomAction: "skip",
+      changedAt: getPressTime(state, now),
     });
 
     releaseTimerLockSafely();
@@ -646,6 +740,8 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
 
   restartCredit: async (options) => {
     if (options?.flush ?? true) await get().flushPartialCredit();
+    // Buttons pressed by somebody else don't count against the timer of this account
+    set({ changedAt: 0, unconfirmed: null });
     const { hasStartedSegment, elapsedSec } = get();
     if (!hasStartedSegment) return;
     const statId = ulid();
@@ -701,10 +797,12 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
     });
 
     if (deltaForSession > 0) {
+      const block = { id: statId, atSec: targetSec };
+      const session = useSessionStore.getState();
       if (isBreakPhase(state.phase)) {
-        useSessionStore.getState().recordBreakProgress(deltaForSession, now);
+        session.recordBreakProgress(deltaForSession, now, block);
       } else {
-        useSessionStore.getState().recordFocusProgress(deltaForSession, now);
+        session.recordFocusProgress(deltaForSession, now, block);
       }
     }
 
@@ -736,6 +834,7 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
         db: targetDb,
         now,
       });
+      const blockId = get().activeStatId ?? undefined;
 
       const transition = getNextSegmentTransition({
         mode: state.mode,
@@ -746,7 +845,7 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
       });
 
       if (transition.completedFocusBlock) {
-        useSessionStore.getState().recordTimerCompleted(now);
+        useSessionStore.getState().recordTimerCompleted(now, blockId);
       }
       if (transition.completedFocusBlock) {
         useAppStore.getState().completeChecklistItem("complete");
@@ -754,7 +853,9 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
 
       // Audio chime
       if (!silent && settings.playSound && settings.alertSound !== "none") {
-        void playAlertSound(settings.alertSound, settings.alertVolume);
+        void claimSound(blockId ?? ulid()).then((isMine) => {
+          if (isMine) void playAlertSound(settings.alertSound, settings.alertVolume);
+        });
       }
 
       // Browser Notification
@@ -822,7 +923,11 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
       useAppStore.getState().setTimerRunning(false);
 
       if (!silent && transition.shouldAutoStart && !get().roomControlled) {
-        get().start({ now });
+        get().start({
+          now,
+          isAutomatic: true,
+          blockId: blockId && getFollowingBlockId(blockId),
+        });
       }
     };
 
@@ -888,13 +993,13 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
       (!state.roomControlled ||
         state.mode !== remote.mode ||
         state.phase !== remote.phase ||
-        elapsedSec + ROOM_FINISH_TOLERANCE_SEC < state.elapsedSec);
+        elapsedSec + FINISH_TOLERANCE_SEC < state.elapsedSec);
     if (isNewSegment && state.elapsedSec >= 1) {
       const wasAboutToFinish =
         state.roomControlled &&
         state.isRunning &&
         state.durationSec > 0 &&
-        state.remainingSec <= ROOM_FINISH_TOLERANCE_SEC;
+        state.remainingSec <= FINISH_TOLERANCE_SEC;
       if (wasAboutToFinish) {
         void get()
           .completeCurrentSegment({ now })
@@ -925,6 +1030,10 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
           }
         : {}),
       ...(isHost ? { segmentStartedAt: remote.startedAt } : {}),
+      // Joining somebody else's room replaces the own timer, on all devices
+      ...(!isHost && !state.roomControlled && !options?.isOwnRoom
+        ? { changedAt: getPressTime(state, now) }
+        : {}),
       roomControlled: !isHost,
       lastRoomAction: remote.action,
     });
@@ -945,10 +1054,11 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
   },
 
   clearRoomControl: () => {
-    if (!get().roomControlled) return;
+    const { roomControlled, changedAt } = get();
+    if (!roomControlled) return;
     // Keeps the credit earned in the room, then hands back the user's own timer
     get().resetSegment();
-    set({ roomControlled: false, cycleCount: 0 });
+    set({ roomControlled: false, cycleCount: 0, changedAt });
     const settings = getEffectiveTimerSettings();
     const mode = resolveEffectiveTimerMode(settings);
     const phase = getInitialPhaseForMode(mode);
@@ -968,6 +1078,8 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
 
   handleWorkerEvent: (event) => {
     if (event.type === "tick") {
+      const silentMs = event.timestamp - lastReading.at;
+      lastReading = { elapsedMs: event.elapsedMs, at: event.timestamp };
       const state = get();
       const isStopwatch =
         state.mode === "stopwatch" || state.phase === "stopwatch";
@@ -976,25 +1088,37 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
         ? 0
         : Math.max(0, Math.ceil(event.remainingMs / 1000));
 
+      const isOwnTimer = state.isRunning && !state.roomControlled;
+      if (isOwnTimer && silentMs > ASLEEP_MS && !asking) {
+        const answer = askOtherDevices();
+        if (answer && state.unconfirmed?.statId !== state.activeStatId) {
+          set({ unconfirmed: getCertainTime(state) });
+        }
+        asking =
+          answer?.finally(() => {
+            asking = null;
+          }) ?? null;
+      }
+
       const missedSec = nextElapsedSec - state.elapsedSec;
-      if (
-        isStopwatch &&
-        state.isRunning &&
-        !state.roomControlled &&
-        missedSec > STOPWATCH_AWAY_LIMIT_SEC
-      ) {
+      if (isStopwatch && isOwnTimer && missedSec > STOPWATCH_AWAY_LIMIT_SEC) {
         // The device slept through the night; that was not focus time
-        getOrCreateController().send({
-          type: "sync",
-          mode: "stopwatch",
-          durationMs: 0,
-          elapsedMs: state.elapsedSec * 1000,
-          running: false,
-        });
-        set({ isRunning: false, lastRoomAction: "pause" });
-        useAppStore.getState().setTimerRunning(false);
-        void get().flushPartialCredit({ now: event.timestamp });
-        announceAbandonedStopwatch(state.elapsedSec);
+        const pauseAbandoned = () => {
+          if (!isSameMoment(get(), state)) return;
+          getOrCreateController().send({
+            type: "sync",
+            mode: "stopwatch",
+            durationMs: 0,
+            elapsedMs: state.elapsedSec * 1000,
+            running: false,
+          });
+          set({ isRunning: false, lastRoomAction: "pause" });
+          useAppStore.getState().setTimerRunning(false);
+          void get().flushPartialCredit({ now: event.timestamp });
+          announceAbandonedStopwatch(state.elapsedSec);
+        };
+        if (asking) void asking.then(pauseAbandoned);
+        else pauseAbandoned();
         return;
       }
 
@@ -1023,7 +1147,16 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
     }
 
     if (event.type === "complete") {
-      void get().completeCurrentSegment({ now: event.timestamp });
+      // It was on its way when somebody stopped the timer
+      if (!get().isRunning) return;
+      const complete = () =>
+        void get().completeCurrentSegment({ now: event.timestamp });
+      if (!asking) return complete();
+      // It ended while this device slept. Did another one go on, or stop it before?
+      const before = get();
+      void asking.then(() => {
+        if (isSameMoment(get(), before)) complete();
+      });
     }
   },
 
@@ -1031,6 +1164,7 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
     disposeController();
     releaseTimerLockSafely();
     completing = null;
+    asking = null;
     const defaults = DEFAULT_SETTINGS.pomodorotimer;
     const mode = resolveEffectiveTimerMode(defaults);
     const phase = getInitialPhaseForMode(mode);
@@ -1052,6 +1186,8 @@ export const useTimerStore = create<TimerStoreState>()((set, get) => ({
       roomControlled: false,
       lastRoomAction: "idle",
       heldMode: null,
+      changedAt: 0,
+      unconfirmed: null,
       db: justFocusDb,
     });
     useAppStore.getState().setTimerRunning(false);

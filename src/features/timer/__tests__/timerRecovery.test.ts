@@ -4,11 +4,14 @@ import { useSettingsStore } from "@/store/useSettingsStore";
 import type { RoomState } from "@/types";
 import {
   TIMER_STORAGE_KEY,
+  followTimer,
+  parseTimer,
   persistTimer,
   resetTimerPersistenceForTest,
   restoreTimer,
+  type TimerSnapshot,
 } from "../timerPersistence";
-import { useTimerStore } from "../useTimerStore";
+import { useTimerStore, whenCompleted } from "../useTimerStore";
 
 const timer = () => useTimerStore.getState();
 const minutes = (count: number) => count * 60_000;
@@ -140,6 +143,65 @@ describe("focus credit", () => {
     useTimerStore.setState({ elapsedSec: 600, remainingSec: 900 });
     timer().setPhase("pomodoro");
     expect(timer()).toMatchObject({ isRunning: true, elapsedSec: 600 });
+  });
+});
+
+describe("taking over the timer of another device", () => {
+  const other = (patch: Partial<TimerSnapshot> = {}): TimerSnapshot => ({
+    mode: "pomodoro",
+    phase: "pomodoro",
+    durationSec: 1500,
+    elapsedSec: 60,
+    isRunning: true,
+    hasStartedSegment: true,
+    cycleCount: 2,
+    activeStatId: "other",
+    segmentStartedAt: Date.now(),
+    creditedSecInSegment: 60,
+    creditOffsetSec: 0,
+    changedAt: Date.now(),
+    savedAt: Date.now(),
+    ...patch,
+  });
+
+  it("keeps the time of the block it replaces, and counts none of it twice", async () => {
+    timer().start({ now: Date.now() - minutes(10) });
+    await followTimer(other());
+    expect(timer()).toMatchObject({ activeStatId: "other", elapsedSec: 60, cycleCount: 2 });
+    expect((await db.getStat("other"))?.duration).toBe(60);
+  });
+
+  it("ignores the end of a block that was stopped a moment before", async () => {
+    timer().start({ now: Date.now() - minutes(10) });
+    timer().resetSegment();
+    timer().handleWorkerEvent({
+      type: "complete",
+      elapsedMs: 1_500_000,
+      durationMs: 1_500_000,
+      timestamp: Date.now(),
+    });
+    await whenCompleted();
+    expect(timer()).toMatchObject({ phase: "pomodoro", cycleCount: 0 });
+  });
+
+  it("leaves its own clock alone when both show the same second", async () => {
+    await followTimer(other());
+    const seen: number[] = [];
+    const stop = useTimerStore.subscribe((state) => seen.push(state.elapsedSec));
+    await followTimer(other({ elapsedSec: 61, changedAt: 7 }));
+    stop();
+    expect(seen).toEqual([60]);
+    expect(timer().changedAt).toBe(7);
+  });
+
+  it.each([
+    ["an unknown mode", { mode: "nap" }],
+    ["no duration", { durationSec: undefined }],
+    ["a started block without a name", { activeStatId: null }],
+    ["unreadable focus time", { creditedSecInSegment: "?" }],
+    ["nothing at all", null],
+  ])("rejects a timer with %s", (_what, patch) => {
+    expect(parseTimer(patch && { ...other(), ...patch })).toBeNull();
   });
 });
 

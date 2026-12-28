@@ -17,6 +17,24 @@ export const PARTIAL_CREDIT_CHECKPOINT_SEC = 30;
  */
 export const STOPWATCH_AWAY_LIMIT_SEC = 3 * 60 * 60;
 
+export const VALID_TIMER_MODES: ReadonlySet<TimerMode> = new Set([
+  "pomodoro",
+  "countdown",
+  "stopwatch",
+  "animedoro",
+  "fiftytwo",
+  "task",
+]);
+
+export const VALID_TIMER_PHASES: ReadonlySet<TimerPhase> = new Set([
+  "pomodoro",
+  "shortBreak",
+  "longBreak",
+  "countdown",
+  "stopwatch",
+  "task",
+]);
+
 export interface ActiveFocusTask {
   ulid: string;
   name: string;
@@ -264,6 +282,15 @@ export function mapPhaseToStatType(
   if (mode === "stopwatch" || phase === "stopwatch") return "stopwatch";
   if (mode === "task" || phase === "task") return "taskEta";
   return "pomodoro";
+}
+
+/**
+ * Every device showing a timer starts the block that follows it automatically. They all
+ * have to give it the same ID, or its time would be counted once per device.
+ */
+export function getFollowingBlockId(blockId: string): string {
+  const [first, count = "0"] = blockId.split("-");
+  return `${first}-${Number(count) + 1}`;
 }
 
 export interface SegmentTransitionInput {

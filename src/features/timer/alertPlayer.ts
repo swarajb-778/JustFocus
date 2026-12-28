@@ -3,6 +3,9 @@ import { ALERT_SOUNDS_BY_ID } from "@/data/sounds";
 
 type AudioContextConstructor = new () => AudioContext;
 
+/** How long the browser may hesitate to play a sound before it is no longer wanted. */
+const MAX_UNLOCK_MS = 1_000;
+
 let sharedAudioContext: AudioContext | null = null;
 let activePreviewGain: GainNode | null = null;
 
@@ -39,6 +42,20 @@ export function primeAlertAudio(): void {
     void ctx.resume().catch(() => {});
   }
 }
+
+/**
+ * The same with the next tap or key press, whatever it is for: a timer that was started
+ * on another device should ring here as well.
+ */
+export function primeAlertAudioOnNextTap(): void {
+  if (typeof document === "undefined") return;
+  if (sharedAudioContext?.state === "running") return;
+  for (const type of ["click", "keydown"]) {
+    document.addEventListener(type, primeAlertAudio, { once: true, capture: true });
+  }
+}
+
+const isLocked = (ctx: AudioContext): boolean => ctx.state === "suspended";
 
 function createNoiseBuffer(ctx: AudioContext, durationSec: number): AudioBuffer {
   const sampleRate = ctx.sampleRate || 44100;
@@ -147,8 +164,13 @@ export async function playAlertSound(
   if (!ctx) return false;
 
   try {
-    if (ctx.state === "suspended" && typeof ctx.resume === "function") {
-      await ctx.resume();
+    if (isLocked(ctx) && typeof ctx.resume === "function") {
+      await Promise.race([
+        ctx.resume(),
+        new Promise((resolve) => setTimeout(resolve, MAX_UNLOCK_MS)),
+      ]);
+      // Otherwise it would ring at the first click on this page, maybe hours later
+      if (isLocked(ctx)) return false;
     }
   } catch {
     // Autoplay policy may block before user gesture

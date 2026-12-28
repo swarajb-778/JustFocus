@@ -67,7 +67,7 @@ npm run start      # Serve production build
 To enable Google/Email authentication, cross-device settings/tasks/stats sync, persistent `/p/:id` share links, and Supabase Realtime Broadcast + Presence for `/r/:id` Shared Rooms:
 
 1. Create a [Supabase](https://supabase.com/) project.
-2. Run [`supabase/schema.sql`](./supabase/schema.sql) in the Supabase SQL Editor to create all Row-Level Security (RLS) tables (`profiles`, `user_settings`, `tasks`, `focus_stats`, `focus_sessions`, `streaks`, `presets`, `rooms`) and triggers.
+2. Run [`supabase/schema.sql`](./supabase/schema.sql) in the Supabase SQL Editor to create all Row-Level Security (RLS) tables (`profiles`, `user_settings`, `tasks`, `focus_stats`, `focus_sessions`, `streaks`, `active_timers`, `presets`, `rooms`) and triggers.
 3. Copy `.env.example` to `.env.local` and fill in your project credentials:
 
 ```bash
@@ -89,6 +89,8 @@ NEXT_PUBLIC_APP_URL=http://localhost:3000
 ### How sync works
 
 While signed in, settings, tasks, notes, focus stats, sessions and uploaded wallpapers sync two ways: on sign-in, about two seconds after a change, when the app regains focus or connectivity, and once a minute while visible. Changes are merged per field against the last synced state, so two devices don't overwrite each other. Streaks are computed from the synced stats. Google and email sign-in with the same address open the same account; Google users can add a password under Settings → Account. The code lives in `src/features/sync`.
+
+The running timer is shared as well: all devices of an account show one timer and can start, pause or end it. Each button writes the timer to `active_timers` at once, and Supabase Realtime tells the other devices, which then count down by themselves. Whatever somebody pressed last wins. A device that slept asks the cloud before it rings or counts the time in between, and since a block has the same ID everywhere, its focus time counts once. Signed-out visitors, and projects without that table, keep a separate timer per device.
 
 ---
 

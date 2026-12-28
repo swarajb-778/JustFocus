@@ -11,6 +11,7 @@ import {
   useSessionStore,
 } from "@/features/sessions/useSessionManager";
 import { SessionReviewModal } from "@/features/sessions/SessionReviewModal";
+import { setOtherDevices } from "@/lib/otherDevices";
 
 describe("JustFocus Sessions, 20-Min Idle Auto-End, Milestones & Review Modal", () => {
   beforeEach(() => {
@@ -162,6 +163,75 @@ describe("JustFocus Sessions, 20-Min Idle Auto-End, Milestones & Review Modal", 
       expect(doneTasks()).toBe(1);
     });
 
+    it("counts each second of a block once, however many tabs and devices report it", () => {
+      const store = useSessionStore.getState();
+      const focusSeconds = () =>
+        useSessionStore.getState().activeSession?.focusSeconds;
+      store.recordFocusProgress(30, start, { id: "block", atSec: 30 });
+      store.recordFocusProgress(30, start + 1, { id: "block", atSec: 30 });
+      store.recordFocusProgress(45, start + 2, { id: "block", atSec: 45 });
+      expect(focusSeconds()).toBe(45);
+
+      useSessionStore.setState({ activeSession: null }); // e.g. after a reload
+      store.recordFocusProgress(15, start + 3, { id: "block", atSec: 60 });
+      expect(focusSeconds()).toBe(60);
+      // Started in an earlier session, so only what is new belongs to this one
+      store.recordFocusProgress(10, start + 4, { id: "paused before", atSec: 610 });
+      expect(focusSeconds()).toBe(70);
+    });
+
+    it("adds to the session of another device what only this one has counted", () => {
+      const store = useSessionStore.getState();
+      store.recordFocusProgress(300, start, { id: "both", atSec: 300 });
+      const other = useSessionStore.getState().activeSession!;
+      store.recordFocusProgress(60, start + 1, { id: "both", atSec: 360 });
+      store.recordFocusProgress(600, start + 2, { id: "only here", atSec: 700 });
+      store.recordTimerCompleted(start + 2, "only here");
+      store.recordBreakProgress(120, start + 3, { id: "break", atSec: 120 });
+      store.recordFocusProgress(900, start + 4, { id: "slept", atSec: 900 });
+      store.recordTimerCompleted(start + 4, "slept");
+
+      store.adoptSession(other, { id: "slept", atSec: 30 });
+      const merged = useSessionStore.getState().activeSession!;
+      expect(merged).toMatchObject({
+        focusSeconds: 360 + 600 + 30,
+        breakSeconds: 120,
+        timersCompleted: 1,
+      });
+      store.adoptSession(merged);
+      expect(useSessionStore.getState().activeSession).toEqual(merged);
+    });
+
+    it("counts a block as finished once", () => {
+      const store = useSessionStore.getState();
+      store.recordTimerCompleted(start, "block");
+      store.recordTimerCompleted(start + 1, "block");
+      store.recordTimerCompleted(start + 2, "next block");
+      expect(useSessionStore.getState().activeSession?.timersCompleted).toBe(2);
+    });
+
+    it("continues the session of another device and files its own quietly", async () => {
+      const db = createJustFocusDb({ forceMemory: true });
+      const store = useSessionStore.getState();
+      store.setDbAdapter(db);
+      const own = store.ensureSession(start);
+      store.recordFocusProgress(60, start + 1);
+      const other = { ...own, id: "phone", focusSeconds: 900 };
+
+      store.adoptSession(other);
+      expect(useSessionStore.getState().activeSession).toEqual(other);
+      expect(useAppStore.getState().activeSessionId).toBe("phone");
+      await waitFor(async () =>
+        expect(await db.getAllSessions()).toMatchObject([
+          { id: own.id, focusSeconds: 60 },
+        ])
+      );
+
+      store.adoptSession(null);
+      expect(useSessionStore.getState().activeSession).toBeNull();
+      expect(useAppStore.getState().sessionReviewData).toBeNull();
+    });
+
     it("keeps working from memory while storage is full", () => {
       const store = useSessionStore.getState();
       vi.spyOn(window.localStorage, "setItem").mockImplementation(() => {
@@ -171,6 +241,23 @@ describe("JustFocus Sessions, 20-Min Idle Auto-End, Milestones & Review Modal", 
       store.recordFocusProgress(30, start + 1);
       expect(useSessionStore.getState().activeSession?.focusSeconds).toBe(60);
     });
+  });
+
+  it.each([
+    ["ends it as usual without an account", null, 21, true],
+    ["ends it when no other device went on", async () => true, 21, true],
+    ["waits for a connection to be sure", async () => false, 60, false],
+    ["ends it alone after hours without a connection", async () => false, 4 * 60, true],
+  ])("an idle session: %s", async (_what, answer, idleMinutes, isEnded) => {
+    const db = createJustFocusDb({ forceMemory: true });
+    const store = useSessionStore.getState();
+    const start = 1_765_000_000_000;
+    setOtherDevices(answer);
+    store.ensureSession(start);
+    await store.checkIdleTimeout({ now: start + idleMinutes * 60_000, db });
+    setOtherDevices(null);
+    expect(useSessionStore.getState().activeSession === null).toBe(isEnded);
+    expect(await db.getAllSessions()).toHaveLength(isEnded ? 1 : 0);
   });
 
   describe("Streak & Milestone Calculations (3, 7, 14, 30, 50, 100)", () => {
